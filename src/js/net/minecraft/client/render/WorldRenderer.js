@@ -16,6 +16,7 @@ export default class WorldRenderer {
         this.minecraft = minecraft;
         this.window = window;
         this.chunkSectionUpdateQueue = [];
+        this.chunkSectionQueueDirty = false;
 
         this.tessellator = new Tessellator();
 
@@ -107,6 +108,11 @@ export default class WorldRenderer {
         // Setup camera
         this.orientCamera(partialTicks);
 
+        // Update the global day/night brightness of all chunk meshes.
+        // This keeps the block brightness in sync with the sky and fog color
+        // without rebuilding any chunk geometry.
+        this.blockRenderer.dayLightUniform.value = this.minecraft.world.getDayLightFactor(partialTicks);
+
         // Render chunks
         let player = this.minecraft.player;
         let cameraChunkX = Math.floor(player.x) >> 4;
@@ -154,16 +160,10 @@ export default class WorldRenderer {
     }
 
     onTick() {
-        // Rebuild 2 chunk sections each tick
-        for (let i = 0; i < 2; i++) {
-            if (this.chunkSectionUpdateQueue.length !== 0) {
-                let chunkSection = this.chunkSectionUpdateQueue.shift();
-                if (chunkSection != null) {
-                    // Rebuild chunk
-                    chunkSection.rebuild(this);
-                }
-            }
-        }
+        // Rebuild modified chunk sections, scale the budget with the backlog
+        // so edits show up quickly without ever blocking a single tick for too long
+        let rebuildBudget = Math.max(2, Math.ceil(this.chunkSectionUpdateQueue.length / 10));
+        this.rebuildQueuedSections(rebuildBudget);
 
         this.prevFogBrightness = this.fogBrightness;
         this.prevEquippedProgress = this.equippedProgress;
@@ -553,6 +553,20 @@ export default class WorldRenderer {
         this.background.fog = this.scene.fog;
     }
 
+    rebuildQueuedSections(maxCount) {
+        for (let i = 0; i < maxCount && this.chunkSectionUpdateQueue.length !== 0; i++) {
+            let chunkSection = this.chunkSectionUpdateQueue.shift();
+            if (chunkSection != null) {
+                chunkSection.queuedForRebuild = false;
+
+                // Skip sections that are already up to date or belong to an unloaded chunk
+                if (chunkSection.isModified && chunkSection.chunk.loaded) {
+                    chunkSection.rebuild(this);
+                }
+            }
+        }
+    }
+
     renderChunks(cameraChunkX, cameraChunkZ) {
         let world = this.minecraft.world;
         let renderDistance = this.minecraft.settings.viewDistance;
@@ -581,8 +595,10 @@ export default class WorldRenderer {
                         chunkSection.render();
 
                         // Queue for rebuild
-                        if (chunkSection.isModified && !this.chunkSectionUpdateQueue.includes(chunkSection)) {
+                        if (chunkSection.isModified && !chunkSection.queuedForRebuild) {
+                            chunkSection.queuedForRebuild = true;
                             this.chunkSectionUpdateQueue.push(chunkSection);
+                            this.chunkSectionQueueDirty = true;
                         }
                     } else {
                         // Hide section
@@ -597,20 +613,27 @@ export default class WorldRenderer {
                 if (chunk.loaded) {
                     chunk.unload();
 
-                    // TODO Implement chunk unloading
-                    //let index = chunk.x + (chunk.z << 16);
-                    //world.getChunkProvider().getChunks().delete(index);
-                    //world.group.remove(chunk.group);
+                    // Fully unload chunks in singleplayer to free memory and
+                    // discard stale block and light data of out-of-range chunks
+                    if (this.minecraft.isSingleplayer()) {
+                        let index = chunk.x + (chunk.z << 16);
+                        world.getChunkProvider().getChunks().delete(index);
+                        world.group.remove(chunk.group);
+                        chunk.dispose();
+                    }
                 }
             }
         }
 
         // Sort update queue, chunk sections that are closer to the camera get a higher priority
-        this.chunkSectionUpdateQueue.sort((section1, section2) => {
-            let distance1 = Math.floor(Math.pow(section1.x - cameraChunkX, 2) + Math.pow(section1.z - cameraChunkZ, 2));
-            let distance2 = Math.floor(Math.pow(section2.x - cameraChunkX, 2) + Math.pow(section2.z - cameraChunkZ, 2));
-            return distance1 - distance2;
-        });
+        if (this.chunkSectionQueueDirty && this.chunkSectionUpdateQueue.length > 1) {
+            this.chunkSectionQueueDirty = false;
+            this.chunkSectionUpdateQueue.sort((section1, section2) => {
+                let distance1 = Math.floor(Math.pow(section1.x - cameraChunkX, 2) + Math.pow(section1.z - cameraChunkZ, 2));
+                let distance2 = Math.floor(Math.pow(section2.x - cameraChunkX, 2) + Math.pow(section2.z - cameraChunkZ, 2));
+                return distance1 - distance2;
+            });
+        }
 
         // Update render order of chunks
         world.group.children.sort((a, b) => {
@@ -622,16 +645,7 @@ export default class WorldRenderer {
         // Flush by rebuilding 8 chunk sections
         if (this.flushRebuild) {
             this.flushRebuild = false;
-
-            for (let i = 0; i < 8; i++) {
-                if (this.chunkSectionUpdateQueue.length !== 0) {
-                    let chunkSection = this.chunkSectionUpdateQueue.shift();
-                    if (chunkSection != null) {
-                        // Rebuild chunk
-                        chunkSection.rebuild(this);
-                    }
-                }
-            }
+            this.rebuildQueuedSections(8);
         }
     }
 

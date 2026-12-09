@@ -227,10 +227,8 @@ export default class Minecraft {
                 this.player.turn(deltaX, deltaY);
             }
 
-            // Update lights
-            while (this.world.updateLights()) {
-                // Empty
-            }
+            // Update lights (bounded time budget per frame, larger while the world is loading)
+            this.world.updateLights(this.loadingScreen === null ? 4 : 16);
 
             // Render the game
             if (this.isInGame() && !this.isPaused()) {

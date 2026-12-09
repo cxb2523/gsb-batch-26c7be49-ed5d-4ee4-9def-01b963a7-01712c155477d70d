@@ -10,6 +10,36 @@ export default class BlockRenderer {
         this.worldRenderer = worldRenderer;
         this.tessellator = new Tessellator();
         this.tessellator.bindTexture(worldRenderer.textureTerrain);
+
+        // Global day/night brightness factor, updated once per frame by the world renderer.
+        // All chunk meshes share this material, so the whole world transitions in sync
+        // with the sky and fog color without rebuilding any chunk geometry.
+        this.dayLightUniform = {value: 1.0};
+
+        let dayLightUniform = this.dayLightUniform;
+        this.tessellator.material.onBeforeCompile = function (shader) {
+            shader.uniforms.dayLight = dayLightUniform;
+
+            shader.vertexShader = shader.vertexShader
+                .replace(
+                    '#include <common>',
+                    '#include <common>\nattribute vec2 aLight;\nvarying vec2 vLight;'
+                )
+                .replace(
+                    '#include <begin_vertex>',
+                    '#include <begin_vertex>\nvLight = aLight;'
+                );
+
+            shader.fragmentShader = shader.fragmentShader
+                .replace(
+                    '#include <common>',
+                    '#include <common>\nuniform float dayLight;\nvarying vec2 vLight;'
+                )
+                .replace(
+                    '#include <color_fragment>',
+                    '#include <color_fragment>\ndiffuseColor.rgb *= max(vLight.x * dayLight, vLight.y);'
+                );
+        };
     }
 
     renderBlock(world, block, ambientOcclusion, x, y, z) {
@@ -72,10 +102,15 @@ export default class BlockRenderer {
 
         // Classic lightning
         if (!ambientOcclusion) {
-            let level = world === null ? 15 : world.getTotalLightAt(minX + face.x, minY + face.y, minZ + face.z);
-            let brightness = 0.9 / 15.0 * level + 0.1;
-            let shade = brightness * face.getShading();
+            let skyLight = 15;
+            let blockLight = 15;
+            if (world !== null) {
+                skyLight = world.getSkyLightAt(minX + face.x, minY + face.y, minZ + face.z);
+                blockLight = world.getBlockLightAt(minX + face.x, minY + face.y, minZ + face.z);
+            }
+            let shade = face.getShading();
             this.tessellator.setColor(red * shade, green * shade, blue * shade);
+            this.tessellator.setLight(skyLight, blockLight);
         }
 
         // Set opacity of block (Using alpha channel in texture right now)
@@ -135,22 +170,22 @@ export default class BlockRenderer {
 
     setAverageBrightness(world, face, x, y, z, red = 1, green = 1, blue = 1) {
         // Get the average light level of all 4 blocks at this corner
-        let lightLevelAtThisCorner = this.getAverageLightLevelAt(world, x, y, z);
+        let skyLight = 15;
+        let blockLight = 15;
+        if (world !== null) {
+            [skyLight, blockLight] = this.getAverageLightLevelAt(world, x, y, z);
+        }
 
-        // Convert light level from [0 - 15] to [0.1 - 1.0]
-        let brightness = 0.9 / 15.0 * lightLevelAtThisCorner + 0.1;
-        let shading = brightness * face.getShading();
+        let shading = face.getShading();
 
         // Transform brightness of edge
         this.tessellator.setColor(red * shading, green * shading, blue * shading);
+        this.tessellator.setLight(skyLight, blockLight);
     }
 
     getAverageLightLevelAt(world, x, y, z) {
-        if (world === null) {
-            return 15;
-        }
-
-        let totalLightLevel = 0;
+        let totalSkyLight = 0;
+        let totalBlockLight = 0;
         let totalBlocks = 0;
 
         // For all blocks around this corner
@@ -163,7 +198,8 @@ export default class BlockRenderer {
                     // Does it contain air?
                     if (block === null || block.isTranslucent()) {
                         // Sum up the light levels
-                        totalLightLevel += world.getTotalLightAt(x + offsetX, y + offsetY, z + offsetZ);
+                        totalSkyLight += world.getSkyLightAt(x + offsetX, y + offsetY, z + offsetZ);
+                        totalBlockLight += world.getBlockLightAt(x + offsetX, y + offsetY, z + offsetZ);
                         totalBlocks++;
                     } else {
                         // Count the block if it's on the same level
@@ -176,7 +212,10 @@ export default class BlockRenderer {
         }
 
         // Calculate the average light level of all surrounding blocks
-        return totalBlocks === 0 ? 0 : totalLightLevel / totalBlocks;
+        if (totalBlocks === 0) {
+            return [0, 0];
+        }
+        return [totalSkyLight / totalBlocks, totalBlockLight / totalBlocks];
     }
 
     renderTorch(world, block, x, y, z) {
@@ -244,6 +283,7 @@ export default class BlockRenderer {
 
         // Set color with shading
         this.tessellator.setColor(1, 1, 1);
+        this.tessellator.setLight(15, 15);
 
         // Add faces to tessellator
         this.addDistortFace(world, EnumBlockFace.NORTH, false, chunkX, chunkY, chunkZ, minX, minY, minZ, maxX, maxY, maxZ, minU, minV, maxU, maxV, distortX, distortZ);

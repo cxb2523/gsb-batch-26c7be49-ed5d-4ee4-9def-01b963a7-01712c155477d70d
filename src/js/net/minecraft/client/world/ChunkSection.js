@@ -29,6 +29,7 @@ export default class ChunkSection {
         this.group.updateMatrix();
         this.group.matrixAutoUpdate = false;
         this.isModified = true;
+        this.queuedForRebuild = false;
 
         this.blocks = [];
         this.blocksData = [];
@@ -41,9 +42,24 @@ export default class ChunkSection {
 
     }
 
+    /**
+     * Dispose all GPU geometries of this section (materials are shared and kept alive)
+     */
+    dispose() {
+        for (let i = 0; i < this.group.children.length; i++) {
+            let child = this.group.children[i];
+            if (child.geometry) {
+                child.geometry.dispose();
+            }
+        }
+        this.group.clear();
+    }
+
     rebuild(renderer) {
         this.isModified = false;
-        this.group.clear();
+
+        // Dispose previous geometries, otherwise every rebuild leaks GPU buffers
+        this.dispose();
 
         let ambientOcclusion = this.world.minecraft.settings.ambientOcclusion;
         let tessellator = renderer.blockRenderer.tessellator;

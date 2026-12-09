@@ -362,6 +362,15 @@ export default class Chunk {
         this.loaded = false;
     }
 
+    /**
+     * Release all GPU resources of this chunk
+     */
+    dispose() {
+        for (let y = 0; y < Chunk.SECTION_AMOUNT; y++) {
+            this.sections[y].dispose();
+        }
+    }
+
     setModifiedAllSections() {
         for (let y = 0; y < Chunk.SECTION_AMOUNT; y++) {
             this.sections[y].isModified = true;

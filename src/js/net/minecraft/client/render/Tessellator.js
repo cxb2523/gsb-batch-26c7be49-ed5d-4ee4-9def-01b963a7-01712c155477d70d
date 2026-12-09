@@ -14,6 +14,11 @@ export default class Tessellator {
         this.green = 0;
         this.blue = 0;
         this.alpha = 0;
+
+        // Per-vertex light (sky and block light brightness), full bright by default
+        this.light = [];
+        this.skyLight = 1.0;
+        this.blockLight = 1.0;
     }
 
     bindTexture(texture) {
@@ -25,6 +30,21 @@ export default class Tessellator {
         this.vertices = [];
         this.uv = [];
         this.colors = [];
+        this.light = [];
+
+        // Default to full brightness
+        this.setLight(15, 15);
+    }
+
+    /**
+     * Set the light levels for the next vertices.
+     * Levels are in [0 - 15] and mapped to brightness [0.1 - 1.0].
+     * The sky light is scaled by the global day/night factor in the shader,
+     * the block light is not affected by the time of day.
+     */
+    setLight(skyLight, blockLight) {
+        this.skyLight = 0.9 / 15.0 * skyLight + 0.1;
+        this.blockLight = 0.9 / 15.0 * blockLight + 0.1;
     }
 
     setColorRGB(red, green, blue) {
@@ -62,6 +82,10 @@ export default class Tessellator {
         this.colors.push(this.green);
         this.colors.push(this.blue);
         this.colors.push(this.alpha);
+
+        // Add light
+        this.light.push(this.skyLight);
+        this.light.push(this.blockLight);
     }
 
     addVertexWithUV(x, y, z, u, v) {
@@ -84,6 +108,7 @@ export default class Tessellator {
         let geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.vertices), 3));
         geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(this.colors), 4));
+        geometry.setAttribute('aLight', new THREE.BufferAttribute(new Float32Array(this.light), 2));
         if (this.uv.length > 0) {
             geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(this.uv), 2));
         }

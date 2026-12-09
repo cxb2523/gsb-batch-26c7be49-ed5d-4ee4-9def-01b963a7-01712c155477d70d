@@ -13,6 +13,9 @@ export default class World {
 
     static TOTAL_HEIGHT = ChunkSection.SIZE * 8 - 1; // ChunkSection.SIZE * 16 - 1;
 
+    // Maximum number of queued light updates, keeps memory and per-frame work bounded
+    static MAX_LIGHT_UPDATE_QUEUE = 10000;
+
     constructor(minecraft) {
         this.minecraft = minecraft;
 
@@ -24,18 +27,9 @@ export default class World {
         this.lightUpdateQueue = [];
         this.chunkProvider = null;
 
+        this.skylightSubtracted = 0;
         this.time = 0;
         this.spawn = new Vector3(0, 0, 0);
-
-        // Update lights async
-        let scope = this;
-        setInterval(function () {
-            let i = scope.minecraft.loadingScreen === null ? 1000 : 100000;
-            while (scope.lightUpdateQueue.length >= 10 && i > 0) {
-                i--;
-                scope.lightUpdateQueue.shift().updateBlockLightning(scope);
-            }
-        }, 0);
     }
 
     setChunkProvider(chunkProvider) {
@@ -48,14 +42,10 @@ export default class World {
             this.entities[i].onUpdate();
         }
 
-        // Update skylight subtracted (To make the night dark)
-        let lightLevel = this.calculateSkylightSubtracted(1.0);
-        if (lightLevel !== this.skylightSubtracted) {
-            this.skylightSubtracted = lightLevel;
-
-            // Rebuild all chunks
-            this.minecraft.worldRenderer.rebuildAll();
-        }
+        // Update skylight subtracted (Used for entity and fog brightness.
+        // Block brightness is applied per frame via the day light shader uniform,
+        // so no chunk rebuild is required when the time of day changes)
+        this.skylightSubtracted = this.calculateSkylightSubtracted(1.0);
 
         // Update world time
         this.time++;
@@ -91,23 +81,28 @@ export default class World {
         return boundingBoxList;
     }
 
-    updateLights() {
-        let scope = this;
+    /**
+     * Process queued light updates with a frame time budget.
+     * Called once per frame so the queue can never pile up unboundedly
+     * and a single frame is never blocked for too long.
+     */
+    updateLights(timeBudgetMillis = 4) {
+        if (this.lightUpdateQueue.length === 0) {
+            return;
+        }
 
-        if (this.lightUpdateQueue.length < 10) {
-            // Update lights in queue
-            let i = 10;
-            while (scope.lightUpdateQueue.length > 0) {
-                if (i <= 0) {
-                    return true;
-                }
+        let start = performance.now();
+        let processed = 0;
+        while (this.lightUpdateQueue.length > 0) {
+            let meta = this.lightUpdateQueue.shift();
+            meta.updateBlockLightning(this);
+            processed++;
 
-                let meta = scope.lightUpdateQueue.shift();
-                meta.updateBlockLightning(scope);
-                i--;
+            // Stop when the frame budget is exhausted (checked periodically)
+            if ((processed & 15) === 0 && performance.now() - start >= timeBudgetMillis) {
+                break;
             }
         }
-        return false;
     }
 
     updateLight(sourceType, x1, y1, z1, x2, y2, z2, notifyNeighbor = true) {
@@ -145,15 +140,12 @@ export default class World {
             return;
         }
 
-        // Add light update region to queue
-        if (this.lightUpdateQueue.length < 9999) {
-            this.lightUpdateQueue.push(new MetadataChunkBlock(sourceType, x1, y1, z1, x2, y2, z2));
+        // Add light update region to queue (bounded: drop the oldest entry when full
+        // instead of clearing the whole queue and losing all pending updates)
+        if (this.lightUpdateQueue.length >= World.MAX_LIGHT_UPDATE_QUEUE) {
+            this.lightUpdateQueue.shift();
         }
-
-        // Max light updates in queue
-        if (this.lightUpdateQueue.length > 10000) {
-            this.lightUpdateQueue = [];
-        }
+        this.lightUpdateQueue.push(new MetadataChunkBlock(sourceType, x1, y1, z1, x2, y2, z2));
     }
 
     blockExists(x, y, z) {
@@ -242,6 +234,42 @@ export default class World {
 
         let section = this.getChunkSectionAt(x >> 4, y >> 4, z >> 4)
         return section.getLightAt(sourceType, x & 15, y & 15, z & 15);
+    }
+
+    /**
+     * Sky light level at the given position (15 outside of the world)
+     */
+    getSkyLightAt(x, y, z) {
+        if (!this.blockExists(x, y, z)) {
+            return 15;
+        }
+
+        let section = this.getChunkSectionAt(x >> 4, y >> 4, z >> 4)
+        return section.getLightAt(EnumSkyBlock.SKY, x & 15, y & 15, z & 15);
+    }
+
+    /**
+     * Block light level at the given position (0 outside of the world)
+     */
+    getBlockLightAt(x, y, z) {
+        if (!this.blockExists(x, y, z)) {
+            return 0;
+        }
+
+        let section = this.getChunkSectionAt(x >> 4, y >> 4, z >> 4)
+        return section.getLightAt(EnumSkyBlock.BLOCK, x & 15, y & 15, z & 15);
+    }
+
+    /**
+     * Global day brightness factor in [0.34 - 1.0], interpolated per frame.
+     * Applied to the sky light of all chunk meshes in the shader, keeping the
+     * block brightness in sync with the sky and fog color at all times.
+     */
+    getDayLightFactor(partialTicks) {
+        let angle = this.getCelestialAngle(partialTicks);
+        let level = 1.0 - (Math.cos(angle * Math.PI * 2.0) * 2.0 + 0.5);
+        level = MathHelper.clamp(level, 0.0, 1.0);
+        return 1.0 - level * 0.66;
     }
 
     setLightAt(sourceType, x, y, z, lightLevel) {
