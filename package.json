@@ -1,0 +1,15 @@
+{
+  "name": "xp-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A modular Windows XP desktop recreation for the browser.",
+  "workspaces": [
+    "dist/packages/*"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/check.mjs",
+    "test": "node scripts/test.mjs"
+  }
+}
