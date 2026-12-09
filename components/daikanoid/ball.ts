@@ -7,27 +7,16 @@ import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
   PADDLE_Y,
-  SOUND_VOLUME,
+  START_OFFSET_Y,
   uncheckedClamp,
 } from "./constants";
 import type { Paddle } from "./paddle";
 import type { GameState } from "./types";
 
-const playSound = async (sound: HTMLAudioElement) => {
-  sound.currentTime = 0;
-  sound.volume = SOUND_VOLUME;
-
-  try {
-    await sound.play();
-  } catch {
-    // Browsers can block audio until the user has interacted with the canvas.
-  }
-};
-
 export class Ball {
   radius = BALL_RADIUS;
   x = CANVAS_WIDTH / 2;
-  y = PADDLE_Y - 56;
+  y = PADDLE_Y - START_OFFSET_Y;
   xSpeed = 0;
   ySpeed = 0;
 
@@ -60,20 +49,19 @@ export class Ball {
     if (this.x <= this.radius || this.x >= CANVAS_WIDTH - this.radius) {
       this.x = uncheckedClamp(this.radius, CANVAS_WIDTH - this.radius, this.x);
       this.xSpeed *= -1;
-      this.playBounceSound();
+      this.state.audio.play("bounce");
     }
 
     if (this.y <= this.radius) {
       this.y = this.radius;
       this.ySpeed = Math.abs(this.ySpeed);
-      this.playBounceSound();
+      this.state.audio.play("bounce");
     }
 
     if (this.y - this.radius > CANVAS_HEIGHT) {
-      this.state.enableGame = false;
-      if (this.state.enableSounds) {
-        void playSound(this.state.soundGameOver);
-      }
+      this.state.status = "gameover";
+      this.state.audio.play("end");
+      // Park the ball at the start spot so a restart begins cleanly.
       this.reset();
     }
   }
@@ -97,7 +85,7 @@ export class Ball {
     this.y = paddle.y - this.radius;
     this.xSpeed = hit * BALL_SPEED * 0.85;
     this.ySpeed = -Math.sqrt(BALL_SPEED ** 2 - this.xSpeed ** 2);
-    this.playBounceSound();
+    this.state.audio.play("bounce");
   }
 
   checkBricks() {
@@ -112,25 +100,29 @@ export class Ball {
       collision ??= brick;
       this.state.bricks.splice(index, 1);
       this.state.score += BRICK_SCORE;
-      if (this.state.enableSounds) {
-        void playSound(this.state.soundBreak);
-      }
     }
 
     if (collision) {
+      this.state.audio.play("break");
       this.bounceFrom(collision);
     }
     if (this.state.bricks.length === 0) {
-      this.state.enableGame = false;
+      this.state.status = "completed";
+      this.state.audio.play("end");
     }
   }
 
+  /**
+   * Returns the ball to its launch position with a freshly randomised
+   * direction. Never touches score or bricks — those belong to the round
+   * lifecycle, not the ball.
+   */
   reset() {
     const direction = Math.random() < 0.5 ? -1 : 1;
     const horizontalSpeed = (2.5 + Math.random() * 2.5) * direction;
 
     this.x = CANVAS_WIDTH / 2;
-    this.y = PADDLE_Y - 56;
+    this.y = PADDLE_Y - START_OFFSET_Y;
     this.xSpeed = horizontalSpeed;
     this.ySpeed = -Math.sqrt(BALL_SPEED ** 2 - horizontalSpeed ** 2);
   }
@@ -158,12 +150,6 @@ export class Ball {
       this.xSpeed *= -1;
     } else {
       this.ySpeed *= -1;
-    }
-  }
-
-  private playBounceSound() {
-    if (this.state.enableSounds) {
-      void playSound(this.state.soundBounce);
     }
   }
 }

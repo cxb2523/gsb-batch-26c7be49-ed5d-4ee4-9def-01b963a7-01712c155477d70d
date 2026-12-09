@@ -3,6 +3,7 @@ export const CANVAS_HEIGHT = 600;
 
 export const BALL_RADIUS = 10;
 export const BALL_SPEED = 8;
+export const START_OFFSET_Y = 56;
 
 export const PADDLE_WIDTH = 96;
 export const PADDLE_HEIGHT = 20;

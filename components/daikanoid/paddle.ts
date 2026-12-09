@@ -56,4 +56,13 @@ export class Paddle {
       this.moveRight = pressed;
     }
   }
+
+  /**
+   * Drops any held movement keys. Used whenever play stops so the paddle does
+   * not keep sliding while paused, after a loss, or after a restart.
+   */
+  clearKeys() {
+    this.moveLeft = false;
+    this.moveRight = false;
+  }
 }

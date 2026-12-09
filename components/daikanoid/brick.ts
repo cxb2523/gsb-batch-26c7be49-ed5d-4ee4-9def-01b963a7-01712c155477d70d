@@ -1,7 +1,5 @@
 import type { GameColors } from "./colors";
 import { BRICK_SIZE, CANVAS_WIDTH, LOGO_COLUMNS, LOGO_TOP } from "./constants";
-import { loadLogoPattern } from "./logos";
-import type { GameState } from "./types";
 
 export class Brick {
   x: number;
@@ -29,13 +27,15 @@ export class Brick {
   }
 }
 
-export const resetGame = async (state: GameState) => {
-  const pattern = await loadLogoPattern();
+/**
+ * Rebuilds the brick layout synchronously from an already-resolved pattern.
+ * Keeping this synchronous is what makes rapid restarts race-free and lets a
+ * new round start on the same frame as the restart input.
+ */
+export const buildBricks = (pattern: readonly string[]) => {
   const left = (CANVAS_WIDTH - LOGO_COLUMNS * BRICK_SIZE) / 2;
 
-  state.score = 0;
-  state.enableGame = false;
-  state.bricks = pattern.flatMap((row, rowIndex) =>
+  return pattern.flatMap((row, rowIndex) =>
     [...row].flatMap((pixel, columnIndex) =>
       pixel === "X"
         ? [
