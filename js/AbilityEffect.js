@@ -1383,12 +1383,16 @@ export const renderEffectFrame = (recipe, time, size = 160) => {
     return canvas;
 };
 
-export const renderEffectFrames = async ({ recipe, size = 160, frameCount = 32 }) => {
+// `shouldCancel` is a cooperative hook: when it reports true (e.g. the recipe
+// was replaced while rendering), the loop abandons the remaining frames and
+// returns null so a superseded render never reaches an export or the screen.
+export const renderEffectFrames = async ({ recipe, size = 160, frameCount = 32, shouldCancel } = {}) => {
     const dimension = boundedDimension(size);
     const totalFrames = boundedFrameCount(frameCount);
     const effect = new AbilityEffect(recipe);
     const frames = [];
     for (let index = 0; index < totalFrames; index += 1) {
+        if (shouldCancel?.()) return null;
         const canvas = document.createElement('canvas');
         canvas.width = dimension;
         canvas.height = dimension;

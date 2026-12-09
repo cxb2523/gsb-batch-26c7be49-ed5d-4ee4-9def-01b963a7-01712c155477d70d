@@ -11,7 +11,7 @@ import {
     createEffectRecipe,
     randomSeed,
     renderEffectFrames
-} from './AbilityEffect.js?v=20';
+} from './AbilityEffect.js?v=21';
 import { FORMATION_MOTIFS, LOOP_MOTIFS, LOOP_MOTIF_GROUPS } from './engine/LoopArt.js?v=11';
 
 const GIF_WORKER_URL = new URL('./gif.worker.js', import.meta.url).href;
@@ -79,6 +79,12 @@ let noticeTimer;
 let seedInputTimer;
 let exportInProgress = false;
 let atlasPreviewUrl;
+// Bumped on every recipe change so in-flight exports can tell their frames
+// have been superseded; `activeGif` lets a recipe change stop a running GIF
+// encode instead of letting it hold workers (and the export lock) on frames
+// nobody will download.
+let recipeGeneration = 0;
+let activeGif = null;
 let lastRenderedTime = Number.NaN;
 let lastProgressStep = -1;
 let lastStageText = '';
@@ -249,7 +255,7 @@ const sanitizeFilename = (value) => String(value ?? '')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '') || 'ability-fx';
 
-const exportName = () => `${sanitizeFilename(baseRecipe.name)}-${sanitizeFilename(baseRecipe.motif)}`;
+const exportName = (recipe) => `${sanitizeFilename(recipe.name)}-${sanitizeFilename(recipe.motif)}`;
 
 const timestamp = () => new Date().toISOString().replace(/[:.]/g, '-');
 
@@ -337,6 +343,12 @@ const resetPlayback = () => {
 };
 
 const applyRecipe = (recipe, { showNotice = false } = {}) => {
+    // Any parameter change supersedes every render started before it: bump the
+    // generation so in-flight exports discard their stale frames, and stop a
+    // running GIF encode right away (its 'abort' handler releases the lock).
+    recipeGeneration += 1;
+    const interruptedExport = Boolean(activeGif);
+    if (activeGif) activeGif.abort();
     baseRecipe = structuredClone(recipe);
     activeEffect = new AbilityEffect(baseRecipe);
     updateRecipeReadout();
@@ -348,7 +360,10 @@ const applyRecipe = (recipe, { showNotice = false } = {}) => {
     lastRenderedTime = Number.NaN;
     lastProgressStep = -1;
     lastStageText = '';
-    if (showNotice) setNotice('Effect updated', 'success');
+    // When an export was just interrupted, its notice is the one that matters;
+    // do not paper over it with the routine recipe-change notice.
+    if (showNotice && !interruptedExport) setNotice('Effect updated', 'success');
+    return interruptedExport;
 };
 
 const rebuildRecipe = (patch, { showNotice = true } = {}) => {
@@ -376,8 +391,8 @@ const generateFromControls = ({ freshSeed = false } = {}) => {
         seed,
         strictSymmetry
     });
-    applyRecipe(recipe);
-    setNotice(`Variation ${recipe.seed} generated`, 'success');
+    const interruptedExport = applyRecipe(recipe);
+    if (!interruptedExport) setNotice(`Variation ${recipe.seed} generated`, 'success');
 };
 
 const playbackTime = (now) => playing ? (now - startedAt) / 1000 : frozenTime;
@@ -442,16 +457,23 @@ const prepareGifFrame = (frame) => {
     return prepared;
 };
 
-const captureFrames = async () => {
+// Frames are always rendered from the recipe snapshot taken when the export
+// started. If the recipe changes mid-render, `shouldCancel` abandons the loop
+// and this returns null, so stale frames never reach a file or the preview.
+const captureFrames = async (recipe, shouldCancel) => {
     const settings = currentExportOptions();
     setNotice('Rendering seamless loop…');
     const result = await renderEffectFrames({
-        recipe: baseRecipe,
+        recipe,
         size: settings.size,
-        frameCount: settings.frameCount
+        frameCount: settings.frameCount,
+        shouldCancel
     });
+    if (!result) return null;
     return { ...result, ...settings };
 };
+
+const staleExportNotice = () => setNotice('Export discarded: the recipe changed while rendering.', 'default');
 
 // A download must keep its object URL alive until the browser has consumed it;
 // one second is too aggressive for large archives on slower storage.
@@ -461,10 +483,25 @@ const releaseAfterDownload = (url) => {
 
 const exportAtlas = async () => {
     if (!beginExport()) return;
+    // Snapshot the recipe and generation at click time: frames, file name and
+    // preview must all describe the same effect, and a recipe change during
+    // the async render must not let stale frames overwrite the new state.
+    const generation = recipeGeneration;
+    const recipe = baseRecipe;
+    const isStale = () => generation !== recipeGeneration;
     try {
-        const { frames, size } = await captureFrames();
+        const captured = await captureFrames(recipe, isStale);
+        if (!captured || isStale()) {
+            staleExportNotice();
+            return;
+        }
+        const { frames, size } = captured;
         const atlas = createAtlas(frames, size);
         const blob = await canvasToBlob(atlas);
+        if (isStale()) {
+            staleExportNotice();
+            return;
+        }
         releaseAtlasPreview();
         // Separate URLs prevent a recipe change (which releases the preview) from
         // invalidating the object URL the browser is still streaming to disk.
@@ -473,10 +510,10 @@ const exportAtlas = async () => {
         atlasPreviewUrl = previewUrl;
         const image = new Image();
         image.src = previewUrl;
-        image.alt = `${baseRecipe.name} sprite atlas`;
+        image.alt = `${recipe.name} sprite atlas`;
         atlasPreview.replaceChildren(image);
         atlasPreviewShell.hidden = false;
-        downloadUrl(downloadBlobUrl, `atlas-${exportName()}-${timestamp()}.png`);
+        downloadUrl(downloadBlobUrl, `atlas-${exportName(recipe)}-${timestamp()}.png`);
         releaseAfterDownload(downloadBlobUrl);
         setNotice('Sprite atlas exported', 'success');
     } catch (error) {
@@ -493,17 +530,35 @@ const exportFramesZip = async () => {
         return;
     }
     if (!beginExport()) return;
+    const generation = recipeGeneration;
+    const recipe = baseRecipe;
+    const isStale = () => generation !== recipeGeneration;
     try {
-        const { frames } = await captureFrames();
+        const captured = await captureFrames(recipe, isStale);
+        if (!captured || isStale()) {
+            staleExportNotice();
+            return;
+        }
+        const { frames } = captured;
         const zip = new JSZip();
         const blobs = await Promise.all(frames.map((frame) => canvasToBlob(frame)));
+        if (isStale()) {
+            staleExportNotice();
+            return;
+        }
         blobs.forEach((blob, index) => {
             zip.file(`frame-${String(index).padStart(3, '0')}.png`, blob);
         });
-        zip.file('recipe.json', JSON.stringify(baseRecipe, null, 2));
+        // The recipe embedded in the archive is the same snapshot the frames
+        // were rendered from, never a newer live recipe.
+        zip.file('recipe.json', JSON.stringify(recipe, null, 2));
         const blob = await zip.generateAsync({ type: 'blob' });
+        if (isStale()) {
+            staleExportNotice();
+            return;
+        }
         const url = URL.createObjectURL(blob);
-        downloadUrl(url, `frames-${exportName()}-${timestamp()}.zip`);
+        downloadUrl(url, `frames-${exportName(recipe)}-${timestamp()}.zip`);
         releaseAfterDownload(url);
         setNotice('PNG sequence exported', 'success');
     } catch (error) {
@@ -521,15 +576,25 @@ const exportGif = async () => {
     }
     if (!beginExport()) return;
 
+    const generation = recipeGeneration;
+    const recipe = baseRecipe;
+    const isStale = () => generation !== recipeGeneration;
     let gif;
     let watchdog;
     const finish = () => {
         window.clearTimeout(watchdog);
+        if (gif && activeGif === gif) activeGif = null;
         endExport();
     };
 
     try {
-        const { frames, fps } = await captureFrames();
+        const captured = await captureFrames(recipe, isStale);
+        if (!captured || isStale()) {
+            staleExportNotice();
+            finish();
+            return;
+        }
+        const { frames, fps } = captured;
         setNotice('Encoding transparent GIF…');
         gif = new GIF({
             workers: 2,
@@ -538,6 +603,9 @@ const exportGif = async () => {
             transparent: GIF_TRANSPARENT_COLOR,
             workerScript: GIF_WORKER_URL
         });
+        // Exposed so a recipe change can abort the encode instead of letting
+        // it finish frames for a recipe that is no longer on screen.
+        activeGif = gif;
         frames.forEach((frame) => {
             gif.addFrame(prepareGifFrame(frame), {
                 copy: true,
@@ -546,8 +614,12 @@ const exportGif = async () => {
         });
         gif.on('finished', (blob) => {
             try {
+                if (isStale()) {
+                    staleExportNotice();
+                    return;
+                }
                 const url = URL.createObjectURL(blob);
-                downloadUrl(url, `loop-${exportName()}-${timestamp()}.gif`);
+                downloadUrl(url, `loop-${exportName(recipe)}-${timestamp()}.gif`);
                 releaseAfterDownload(url);
                 setNotice('Transparent GIF exported', 'success');
             } finally {
@@ -555,7 +627,7 @@ const exportGif = async () => {
             }
         });
         gif.on('abort', () => {
-            setNotice('GIF export was cancelled.', 'danger');
+            setNotice(isStale() ? 'Export stopped: the recipe changed.' : 'GIF export was cancelled.', 'danger');
             finish();
         });
         // Bounds the export lock if a worker never starts or never reports back.
@@ -677,7 +749,11 @@ pauseButton.addEventListener('click', () => {
 document.querySelector('#exportAtlasBtn').addEventListener('click', exportAtlas);
 document.querySelector('#exportFramesBtn').addEventListener('click', exportFramesZip);
 document.querySelector('#exportGifBtn').addEventListener('click', exportGif);
-window.addEventListener('pagehide', releaseAtlasPreview, { once: true });
+window.addEventListener('pagehide', () => {
+    releaseAtlasPreview();
+    // Stop any running GIF encode so no workers outlive the page.
+    if (activeGif) activeGif.abort();
+}, { once: true });
 
 const initialRecipe = createEffectRecipe({ family: 'burst', element: 'arcane', power: 'standard', seed: 734211 });
 applyRecipe({

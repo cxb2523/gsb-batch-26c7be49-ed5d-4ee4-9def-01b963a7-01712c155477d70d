@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Preview/export consistency verification</title>
+</head>
+<body data-status="running">
+    <pre id="result">Running preview/export consistency verification…</pre>
+    <iframe id="app" src="../index.html" style="width:1400px;height:900px;border:0"></iframe>
+    <script type="module">
+        import { renderEffectFrames } from '../js/AbilityEffect.js?v=21';
+
+        const failures = [];
+        const ok = (condition, message) => { if (!condition) failures.push(message); };
+        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const mark = (step) => { document.body.dataset.step = step; };
+
+        setTimeout(async () => {
+        try {
+            const frame = document.querySelector('#app');
+            await new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+            const win = frame.contentWindow;
+            const doc = frame.contentDocument;
+            const $ = (selector) => doc.querySelector(selector);
+
+            // Wait until the app has produced its first painted frame.
+            await sleep(400);
+
+            // --- Instrumentation -------------------------------------------------
+            const downloads = [];
+            let downloadWatcher = null;
+            win.HTMLAnchorElement.prototype.click = function () {
+                downloads.push(this.download || '');
+                if (downloadWatcher) {
+                    const watcher = downloadWatcher;
+                    downloadWatcher = null;
+                    watcher();
+                }
+            };
+            // Resolves on the next download without busy-polling; rejects if the
+            // export never produces one (e.g. it was discarded or got stuck).
+            const nextDownload = (timeoutMs = 90000) => new Promise((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    downloadWatcher = null;
+                    reject(new Error('timed out waiting for the export download'));
+                }, timeoutMs);
+                downloadWatcher = () => {
+                    clearTimeout(timer);
+                    resolve();
+                };
+            });
+            let urlsCreated = 0;
+            let urlsRevoked = 0;
+            const blobUrls = [];
+            const createObjectURL = win.URL.createObjectURL.bind(win.URL);
+            const revokeObjectURL = win.URL.revokeObjectURL.bind(win.URL);
+            win.URL.createObjectURL = (blob) => {
+                urlsCreated += 1;
+                const url = createObjectURL(blob);
+                blobUrls.push({ url, blob });
+                return url;
+            };
+            win.URL.revokeObjectURL = (url) => {
+                urlsRevoked += 1;
+                return revokeObjectURL(url);
+            };
+
+            const change = (selector, value) => {
+                const element = $(selector);
+                element.value = value;
+                element.dispatchEvent(new win.Event('change', { bubbles: true }));
+            };
+            const type = (selector, value) => {
+                const element = $(selector);
+                element.value = value;
+                element.dispatchEvent(new win.Event('change', { bubbles: true }));
+            };
+            const occupiedPixels = () => {
+                const canvas = $('#fxCanvas');
+                const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+                let occupied = 0;
+                for (let index = 3; index < data.length; index += 4) if (data[index] > 0) occupied += 1;
+                return occupied;
+            };
+            const buttonsDisabled = () => ['#exportAtlasBtn', '#exportFramesBtn', '#exportGifBtn']
+                .every((selector) => $(selector).disabled);
+            const buttonsEnabled = () => ['#exportAtlasBtn', '#exportFramesBtn', '#exportGifBtn']
+                .every((selector) => !$(selector).disabled);
+
+            mark('1-rapid-switch');
+            // --- 1. Rapid consecutive switches settle on the final recipe --------
+            const elements = ['fire', 'frost', 'nature', 'storm', 'holy', 'blood', 'tide', 'shadow', 'earth', 'arcane'];
+            for (const element of elements) change('#elementSelect', element);
+            await sleep(150);
+            ok($('#recipeElement').textContent === 'Arcane',
+                `stats should settle on the final element (Arcane), got "${$('#recipeElement').textContent}"`);
+            ok(occupiedPixels() > 50, 'preview canvas must not be blank after rapid switching');
+            const stillAlive = occupiedPixels();
+            await sleep(400);
+            ok(occupiedPixels() > 50, 'preview canvas must keep rendering after rapid switching');
+
+            mark('2-stale-atlas');
+            // --- 2. Recipe change during an atlas export discards the stale result
+            change('#elementSelect', 'frost');
+            await sleep(100);
+            const downloadsBefore = downloads.length;
+            $('#exportAtlasBtn').click();
+            ok(buttonsDisabled(), 'all export buttons stay disabled while a render is in progress');
+            change('#elementSelect', 'fire');
+            change('#formationSelect', 'spiral');
+            await sleep(1000);
+            ok(downloads.length === downloadsBefore, 'a superseded atlas export must not download old frames');
+            ok($('#atlasPreviewShell').hidden,
+                'a superseded atlas export must not resurrect the atlas preview over the new recipe');
+            ok(buttonsEnabled(), 'export buttons are released after a discarded export');
+            ok(occupiedPixels() > 50, 'preview canvas keeps rendering the new recipe after a discarded export');
+
+            mark('3-clean-atlas');
+            // --- 3. A clean atlas export matches the current recipe --------------
+            const atlasDownloadsBefore = downloads.length;
+            $('#exportAtlasBtn').click();
+            await sleep(1500);
+            ok(downloads.length === atlasDownloadsBefore + 1,
+                `a clean atlas export downloads exactly once (got ${downloads.length - atlasDownloadsBefore})`);
+            ok(!$('#atlasPreviewShell').hidden, 'atlas preview becomes visible after a clean export');
+            ok($('#atlasPreview img') !== null, 'atlas preview contains the exported image');
+            ok(buttonsEnabled(), 'export buttons are released after a clean export');
+
+            mark('4-preview-release');
+            // --- 4. Replacing the recipe releases the preview object URL ---------
+            const revokedBefore = urlsRevoked;
+            change('#elementSelect', 'nature');
+            await sleep(100);
+            ok($('#atlasPreviewShell').hidden, 'atlas preview hides when the recipe is replaced');
+            ok(urlsRevoked > revokedBefore, 'the replaced atlas preview object URL is revoked promptly');
+
+            mark('5-zip');
+            // --- 5. ZIP export embeds the recipe its frames were rendered from ---
+            change('#elementSelect', 'storm');
+            await sleep(100);
+            const zipDownloadsBefore = downloads.length;
+            $('#exportFramesBtn').click();
+            change('#elementSelect', 'holy');
+            await sleep(1500);
+            ok(downloads.length === zipDownloadsBefore, 'a superseded ZIP export must not download');
+            ok(buttonsEnabled(), 'export buttons are released after the discarded ZIP export');
+
+            $('#exportFramesBtn').click();
+            await sleep(3000);
+            ok(downloads.length === zipDownloadsBefore + 1, 'a clean ZIP export downloads exactly once');
+            const zipBlobEntry = blobUrls[blobUrls.length - 1];
+            const zip = await win.JSZip.loadAsync(await zipBlobEntry.blob.arrayBuffer());
+            const embeddedRecipe = JSON.parse(await zip.file('recipe.json').async('string'));
+            ok(embeddedRecipe.element === 'holy',
+                `recipe.json inside the ZIP matches the current recipe (holy), got "${embeddedRecipe.element}"`);
+            const frameFiles = Object.keys(zip.files).filter((name) => /^frame-\d+\.png$/.test(name));
+            ok(frameFiles.length === 32, `ZIP holds the requested 32 frames, got ${frameFiles.length}`);
+
+            // The frames inside the ZIP must be identical to a fresh render of
+            // the embedded recipe: no frames from an older recipe mixed in.
+            // PNG encoding is deterministic, so equal pixels give equal bytes.
+            const { frames: referenceFrames } = await renderEffectFrames({
+                recipe: embeddedRecipe,
+                size: 160,
+                frameCount: 32
+            });
+            const byteHash = (bytes) => {
+                let hash = 2166136261;
+                for (const byte of bytes) {
+                    hash ^= byte;
+                    hash = Math.imul(hash, 16777619);
+                }
+                return hash >>> 0;
+            };
+            const pngBytes = async (canvas) => {
+                const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+                return new Uint8Array(await blob.arrayBuffer());
+            };
+            for (const frameIndex of [0, 16, 31]) {
+                const name = `frame-${String(frameIndex).padStart(3, '0')}.png`;
+                const zippedBytes = new Uint8Array(await zip.file(name).async('arraybuffer'));
+                const referenceBytes = await pngBytes(referenceFrames[frameIndex]);
+                ok(zippedBytes.length === referenceBytes.length
+                    && byteHash(zippedBytes) === byteHash(referenceBytes),
+                    `ZIP ${name} is identical to a fresh render of the embedded recipe`);
+            }
+
+            mark('6-gif-abort');
+            // --- 6. GIF export: recipe change aborts the encode promptly ---------
+            const waitForNotice = (text, timeoutMs = 30000) => new Promise((resolve, reject) => {
+                const started = Date.now();
+                const poll = () => {
+                    if ($('#notice').textContent.includes(text)) { resolve(); return; }
+                    if (Date.now() - started > timeoutMs) { reject(new Error(`notice "${text}" never appeared`)); return; }
+                    setTimeout(poll, 40);
+                };
+                poll();
+            });
+            // Switch the recipe the instant the encode starts: the observer fires
+            // in the microtask right after gif.render(), before any worker can
+            // report back, so the abort path is exercised deterministically.
+            const switchOnEncode = new Promise((resolve) => {
+                const observer = new win.MutationObserver(() => {
+                    if ($('#notice').textContent.includes('Encoding transparent GIF')) {
+                        observer.disconnect();
+                        change('#elementSelect', 'blood');
+                        resolve();
+                    }
+                });
+                observer.observe($('#notice'), { childList: true, characterData: true, subtree: true });
+            });
+            $('#exportGifBtn').click();
+            await switchOnEncode;
+            await waitForNotice('Export stopped');
+            ok(buttonsEnabled(), 'a recipe change aborts a running GIF encode and releases the buttons');
+            const gifDownloadsBefore = downloads.length;
+            await sleep(2500);
+            ok(downloads.length === gifDownloadsBefore, 'an aborted GIF export must not download');
+
+            mark('7-clean-gif');
+            // --- 7. A clean GIF export completes and keeps the preview usable ----
+            const gifDownload = nextDownload();
+            $('#exportGifBtn').click();
+            await gifDownload; // resolved by the anchor click once encoding finishes
+            ok(downloads.length === gifDownloadsBefore + 1, 'a clean GIF export downloads exactly once');
+            ok(downloads.at(-1).endsWith('.gif'), 'the GIF download carries a .gif name');
+            ok(buttonsEnabled(), 'export buttons are released after the GIF export');
+            await sleep(300);
+            ok(occupiedPixels() > 50, 'preview canvas still renders after the GIF export');
+
+            mark('8-stress');
+            // --- 8. Stress: many rapid switches, then stability on the final one -
+            const motifs = ['fxBubble', 'fxBlast', 'fxRing', 'fxStar', 'fxFlame', 'fxGem'];
+            for (let index = 0; index < 30; index += 1) {
+                change('#elementSelect', elements[index % elements.length]);
+                change('#motifSelect', motifs[index % motifs.length]);
+                type('#seedInput', String(5000 + index));
+            }
+            await sleep(500);
+            ok(occupiedPixels() > 50, 'preview canvas survives 90 rapid control changes');
+            ok($('#seedInput').value === '5029', 'seed input settled on the final value');
+
+            mark('9-pagehide');
+            // --- 9. Closing the page releases the remaining preview resources ----
+            const atlasBefore = downloads.length;
+            $('#exportAtlasBtn').click();
+            await sleep(1500);
+            ok(downloads.length === atlasBefore + 1, 'atlas export works after the stress test');
+            ok(!$('#atlasPreviewShell').hidden, 'atlas preview visible again after a clean export');
+            const revokedBeforeClose = urlsRevoked;
+            frame.contentWindow.dispatchEvent(new win.Event('pagehide'));
+            await sleep(100);
+            ok(urlsRevoked > revokedBeforeClose, 'pagehide releases the visible atlas preview URL');
+
+            const result = {
+                passed: failures.length === 0,
+                failures,
+                downloads: downloads.length,
+                objectUrls: { created: urlsCreated, revoked: urlsRevoked }
+            };
+            document.body.dataset.status = result.passed ? 'passed' : 'failed';
+            document.querySelector('#result').textContent = JSON.stringify(result, null, 2);
+        } catch (error) {
+            document.body.dataset.status = 'failed';
+            document.querySelector('#result').textContent = JSON.stringify({
+                passed: false,
+                failures: [...failures, `harness error: ${error.message}`]
+            }, null, 2);
+        }
+        }, 0);
+    </script>
+</body>
+</html>
