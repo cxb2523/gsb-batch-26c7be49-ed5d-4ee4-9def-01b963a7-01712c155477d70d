@@ -33,7 +33,7 @@ import {
   resolveMatchSettings,
   respawnsEnabled,
 } from './match-settings.ts';
-import { computeCurrentBlastRect, computeShrinkProgress } from './arena-shrink.ts';
+import { computeCurrentBlastRect, computeShrinkProgress, FINAL_RING_FIGHTERS } from './arena-shrink.ts';
 import { SpatialGrid } from './broadphase.ts';
 import { nextBounded } from './math/prng.ts';
 import { findItemType, ItemTypeId, type ItemSet, type ItemTypeDef } from './items/types.ts';
@@ -268,6 +268,14 @@ const RING_LETHAL_PERCENT = fx.fromInt(300);
  * again and provably terminates. Real matches resolve in 30-80s, far inside the full-width phase. */
 const RING_HARD_MARGIN_DECAY_START_NUM = 3;
 const RING_HARD_MARGIN_DECAY_START_DEN = 4;
+/** At or below this many surviving fighters the lethal backstop begins
+ * decaying with the population (see ringHardMargin): the endgame ring
+ * becomes contact-lethal by the time only two remain, so a fighter who
+ * idles outside the converging ring is eliminated instead of outlasting
+ * an active opponent on slow chip damage. Shared with arena-shrink.ts's
+ * FINAL_RING_FIGHTERS endgame band. Above this count the full reaction
+ * margin is preserved for the whole field. */
+const HARD_MARGIN_END_FIGHTERS = FINAL_RING_FIGHTERS;
 /** Small constant inward nudge applied to velocity while taking ring damage -- what makes the
  * ring push fighters together rather than just hurt them in place. */
 const RING_INWARD_PUSH = fx.fromFloat(0.35);
@@ -1006,12 +1014,41 @@ export class Sim {
     // not be killed by a discontinuity. MAX_SHRINK_STEP caps how far any
     // one edge can move in a single 60Hz tick; the schedule in
     // arena-shrink.ts still decides the *target*, this only smooths the
-    // approach to it -- 0.75 units/tick = 45 units/sec, comfortably
-    // faster than the schedule's steady-state closing speed (ordinary
-    // play unaffected) but slow enough that even the largest single-tick
-    // jump in target takes several real seconds to fully arrive.
+    // Rate-limit the ring's *movement*, not just its target: without this,
+    // a burst of eliminations (e.g. two fighters trading a double-KO) can
+    // drop the alive count enough that the population-aware safe extents
+    // in arena-shrink.ts jump to a much smaller target on the very next
+    // tick, instantly stranding everyone else outside it -- the
+    // "arena collapse cascade" (see wiki "Arena Collapse Cascade: Why
+    // Matches End With Nobody Left"). The ring is meant to be pressure,
+    // not an executioner: a fighter standing in what was safe ground a
+    // moment ago must get a real window to see the ring move and react,
+    // not be killed by a discontinuity. MAX_SHRINK_STEP caps how far any
+    // one edge can move in a single 60Hz tick; the schedule in
+    // arena-shrink.ts still decides the *target*, this only smooths the
+    // approach to it.
+    //
+    // REVISED 2026-12-10 (endgame-resolution pass): was 0.75 (45 u/s),
+    // then 3.0 (180 u/s). The continuous safe-extent rework in
+    // arena-shrink.ts removed the large per-elimination target
+    // discontinuities (the smoothstep floor moves at most ~56 units on any
+    // single elimination, smoothly), so the limiter no longer needs to be
+    // tight to block a one-tick cascade. But a rapid endgame burst (the last
+    // handful of fighters eliminated within a couple of seconds) still moves
+    // the *target* several hundred units faster than a small per-tick cap can
+    // follow, leaving the stored ring chronically wide of its target -- so a
+    // passive fighter parked on an upper platform stayed inside the lagging
+    // stored ring while the last active fighters were eliminated around them
+    // and won without acting (reproduced on the-quarry at production EASY
+    // difficulty). 8.0 units/tick (480 u/s) spreads even the largest smooth
+    // ~56-unit single-elimination target step across ~7 ticks (~0.12s): a
+    // brief, visible reaction window rather than an instant teleport (the
+    // cascade protection the limiter exists for is retained), while letting
+    // the stored ring converge on the endgame floor fast enough to actually
+    // force the last fighters together. The ordinary clock-driven schedule
+    // closes at under 1 u/s, so normal play is unaffected.
     const target = computeCurrentBlastRect(this.arena, this.tick, this.aliveCount(), this.numFighters, this.settings);
-    const maxStep: Fixed = fx.fromFloat(0.75);
+    const maxStep: Fixed = fx.fromFloat(8.0);
     const stepToward = (prev: Fixed, next: Fixed): Fixed => {
       if ((next as number) > (prev as number)) return fx.min(next, fx.add(prev, maxStep));
       if ((next as number) < (prev as number)) return fx.max(next, fx.sub(prev, maxStep));
@@ -2045,17 +2082,56 @@ export class Sim {
    * get their placement recorded; everyone else (timedKO, or a
    * stocks-mode fighter with lives left) goes to RESPAWN for a brief
    * invulnerable window instead. */
-  /** Current lethal-backstop margin beyond the soft boundary, in fixed-point units. Full width
-   * until three quarters of the shrink schedule, then linearly to zero at full closure,
-   * guaranteeing termination. */
+  /** Current lethal-backstop margin beyond the soft boundary, in fixed-point
+   * units. This is the distance a fighter can drift past the damaging soft
+   * ring before being eliminated outright. It decays to zero -- making the
+   * ring contact-lethal -- on either of two drivers:
+   *
+   * 1. The clock: full width until three quarters of the shrink schedule,
+   *    then linearly to zero at full closure, so a match that runs its whole
+   *    timetable provably terminates.
+   * 2. The population (2026-12-10 endgame-resolution pass): once the field is
+   *    down to its final few, the margin also decays toward zero, so the
+   *    converging endgame ring actually removes anyone who does not retreat
+   *    onto the shared convergence platform. Without this, a passive fighter
+   *    parked just outside the soft ring only accumulated slow chip damage
+   *    while the last *active* fighter -- already carrying high combat
+   *    percent -- reached the lethal threshold first, letting the idle
+   *    fighter win without acting (reproduced on the-quarry at production
+   *    EASY difficulty). The population term only engages once at most
+   *    HARD_MARGIN_END_FIGHTERS remain, so the broad opening/mid-game field
+   *    keeps its full reaction margin unchanged. */
   private ringHardMargin(): number {
     const closed = this.settings.shrinkFullyClosedTick;
-    if (closed <= 0) return RING_HARD_MARGIN;
-    const start = Math.floor((closed * RING_HARD_MARGIN_DECAY_START_NUM) / RING_HARD_MARGIN_DECAY_START_DEN);
-    if (this.tick <= start) return RING_HARD_MARGIN;
-    if (this.tick >= closed) return 0;
-    const t = fx.div(fx.fromInt(closed - this.tick), fx.fromInt(closed - start));
-    return fx.mul(RING_HARD_MARGIN, t);
+    let clockMargin: Fixed;
+    if (closed <= 0) {
+      clockMargin = RING_HARD_MARGIN;
+    } else {
+      const start = Math.floor((closed * RING_HARD_MARGIN_DECAY_START_NUM) / RING_HARD_MARGIN_DECAY_START_DEN);
+      if (this.tick <= start) clockMargin = RING_HARD_MARGIN;
+      else if (this.tick >= closed) clockMargin = 0;
+      else {
+        const t = fx.div(fx.fromInt(closed - this.tick), fx.fromInt(closed - start));
+        clockMargin = fx.mul(RING_HARD_MARGIN, t);
+      }
+    }
+    // Population decay: 1.0 (no extra shrink) while more than the endgame
+    // threshold of fighters remain, ramping linearly to 0 (contact-lethal)
+    // once only two are left. Gated on arenaShrink: when shrinking is
+    // disabled the blast rectangle never moves, so the population term must
+    // not make a static boundary contact-lethal either -- shrink-off modes
+    // (and the shrink-off determinism replay fixture) keep the original
+    // clock-only backstop behaviour exactly. Computed in fixed point (never
+    // a JS float) to stay inside the sim's no-float-in-state determinism
+    // rule.
+    const alive = this.aliveCount();
+    let popScale: Fixed = fx.ONE;
+    if (this.settings.arenaShrink && alive <= HARD_MARGIN_END_FIGHTERS) {
+      const span = HARD_MARGIN_END_FIGHTERS - 2;
+      popScale = span <= 0 ? 0 : fx.clamp(fx.div(fx.fromInt(alive - 2), fx.fromInt(span)), 0, fx.ONE);
+    }
+    const populationMargin = fx.mul(RING_HARD_MARGIN, popScale);
+    return fx.min(clockMargin, populationMargin) as number;
   }
 
   private checkBlastZone(index: number): void {

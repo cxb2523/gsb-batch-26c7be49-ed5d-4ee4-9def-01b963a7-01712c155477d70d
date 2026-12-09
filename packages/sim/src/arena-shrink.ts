@@ -42,6 +42,19 @@
 //    tight tightness is allowed to go* -- the floor can never itself
 //    cause an elimination, it only permits the schedule to close further
 //    once fewer fighters need the room.
+//
+// REVISED 2026-12-10 (endgame-resolution pass, see the inline comments and
+// packages/sim/test/arena-shrink.test.ts's "2026-12-10" describe blocks):
+// the safe floor is now one continuous smoothstep path from the full ground
+// box (full roster) to a fixed two-fighter duel floor on the single
+// convergence platform, converging in BOTH axes (the old version never
+// contracted vertically and had a hard discontinuity at FINAL_RING_FIGHTERS,
+// which let a passive fighter idle on a high perch and win). The edge-wise
+// interpolation in computeCurrentBlastRect reaches that floor exactly at
+// full closure; ALIVE_TERM_CAP is 0.98 so eliminations still cannot complete
+// the closure on their own (the clock alone reaches progress 1.0); and
+// sim.ts makes the lethal backstop decay with the endgame population so an
+// idle fighter outside the converging ring is eliminated.
 import type { Fixed } from './math/fixed.ts';
 import * as fx from './math/fixed.ts';
 import type { ArenaData } from './arena/types.ts';
@@ -55,12 +68,36 @@ export interface BlastRect {
 }
 
 /** Cap on how much of shrink `progress` the elimination-driven term can
- * contribute on its own, independent of the clock. 0.6 means: even if
- * every fighter but one were eliminated on tick 0, the alive-driven term
- * alone could only push the ring to 60% closed — full closure still
- * requires the tick clock to also advance. This is what stops the
- * cascade: the term can no longer feed itself all the way to 1.0. */
-const ALIVE_TERM_CAP: Fixed = fx.fromFloat(0.6);
+ * contribute on its own, independent of the clock. Even if every fighter
+ * but one were eliminated on tick 0, the alive-driven term alone can
+ * only push the ring this fraction of the way toward the fully-closed
+ * target -- full closure (progress 1.0) still requires the tick clock to
+ * advance. This is what stops the cascade: the term can never feed
+ * itself all the way to 1.0, and the clock remains the single thing that
+ * can finish the closure, exactly as the match design requires.
+ *
+ * REVISED 2026-12-10 (endgame-resolution pass): raised from 0.6 to 0.98.
+ * At 0.6 a field that fought its way down to its last two survivors still
+ * got a ring only ~54% closed, because the damped alive term is
+ * rawAliveT^2 * cap and rawAliveT for 18/19 eliminated is ~0.947. With
+ * the safe-extents floor now converging onto the single endgame platform
+ * in both axes, the ring needs to reach roughly 70-95% closure just to
+ * pull its edges in past the tall stages' upper perches and side ledges
+ * and shrink its span down onto the convergence platform footprint
+ * (measured across the shipped arenas) -- a low cap could never get there
+ * on eliminations, so a passive fighter idling on an upper platform stayed
+ * inside a still-loose ring and could win without acting (reproduced on
+ * the-quarry and the-foundry at production EASY difficulty). At 0.98 the
+ * alive term reaches ~0.93 for a final duel -- enough to pull the ring in
+ * past every perch/ledge and force the last fighters onto the shared
+ * convergence platform -- while still leaving a real residual of closure,
+ * and therefore full closure itself (progress 1.0), owned solely by the
+ * clock: no number of eliminations can ever complete the closure on its
+ * own, and a fresh match's ring still begins wide. The squared damping
+ * means the first several eliminations barely move progress regardless of
+ * the cap, so the opening-game "a full field is never squeezed" behaviour
+ * is unchanged. */
+const ALIVE_TERM_CAP: Fixed = fx.fromFloat(0.98);
 
 /** World-unit margin kept between a platform's outer edge (or its
  * y-level, for the vertical check) and the boundary that protects it --
@@ -115,22 +152,14 @@ function proportionalMargin(halfExtent: Fixed): Fixed {
  * long tail of matches that lasted into the 150-200s range. */
 const SPACE_PER_FIGHTER: Fixed = fx.fromInt(30);
 
-/** How many fighters the fully-closed ring must comfortably fit. Chosen
- * so the last handful of a 20-player match still has room to maneuver
- * around each other and the arena's own hazards, rather than being
- * pinned to a point. This is a fighter-count constant, not a stage
- * constant -- it applies identically to every arena.
- *
- * REVISED 2026-09-15 (match-pacing pass): 6 -> 4. The population-driven
- * relax curve (frac^(1/4) below) starts relaxing ground protection once
- * alive count drops below this many fighters; a smaller value means the
- * field is forced toward the final convergence platform a bit sooner as
- * it thins, which is what actually shortened matches here -- adjusting
- * this constant moved the median far more than shrinkFullyClosedTick or
- * the relax exponent did, both tried and reverted (see wiki addendum).
- * Still always < fighterCount-1 via finalRingFighterCount() below, so
- * the small-lobby "whole roster permanently safe" bug stays fixed. */
-const FINAL_RING_FIGHTERS = 4;
+/** How many survivors define the start of the "endgame" band. The
+ * population-driven safe-floor curve (computeSafeExtents) and the sim's
+ * population-aware lethal-backstop decay (ringHardMargin) both begin
+ * treating the match as an endgame once the alive count reaches this many.
+ * A fighter-count constant, not a stage constant -- it applies identically
+ * to every arena. Exported so the sim's ringHardMargin uses the same band
+ * instead of a duplicated magic number. */
+export const FINAL_RING_FIGHTERS = 4;
 
 function lerp(a: Fixed, b: Fixed, t: Fixed): Fixed {
   return fx.add(a, fx.mul(fx.sub(b, a), t));
@@ -210,13 +239,13 @@ export function computeGroundHalfExtents(arena: ArenaData): BlastRect {
  * must never be wider than the one platform survivors can actually stand
  * on together, or two survivors on opposite sides of an unwalkable gap
  * both read as "safe" without ever being forced to fight. */
-function findConvergencePlatform(arena: ArenaData): { minX: Fixed; maxX: Fixed } {
+function findConvergencePlatform(arena: ArenaData): { minX: Fixed; maxX: Fixed; y: Fixed } {
   const centerX = fx.div(fx.add(arena.blastMaxX, arena.blastMinX), fx.fromInt(2));
   const platforms = arena.platforms;
-  if (platforms.length === 0) return { minX: arena.blastMinX, maxX: arena.blastMaxX };
+  if (platforms.length === 0) return { minX: arena.blastMinX, maxX: arena.blastMaxX, y: arena.blastMinY };
   const cx = centerX as number;
   for (const p of platforms) {
-    if ((p.minX as number) <= cx && cx <= (p.maxX as number)) return { minX: p.minX, maxX: p.maxX };
+    if ((p.minX as number) <= cx && cx <= (p.maxX as number)) return { minX: p.minX, maxX: p.maxX, y: p.y };
   }
   let best = platforms[0]!;
   let bestDist = Infinity;
@@ -228,8 +257,18 @@ function findConvergencePlatform(arena: ArenaData): { minX: Fixed; maxX: Fixed }
       best = p;
     }
   }
-  return { minX: best.minX, maxX: best.maxX };
+  return { minX: best.minX, maxX: best.maxX, y: best.y };
 }
+
+/** Headroom the fully-closed ring keeps above the convergence platform's
+ * own surface: enough for a standing fighter's hurtbox plus a small
+ * reaction gap, so the closed ring lands *on* the final piece of ground
+ * rather than clipping through it. Same role as STANDING_MARGIN for the
+ * full-field floor, but sized vertically from a fighter rather than as a
+ * fraction of the (much taller) whole-stage ground box -- the whole point
+ * of the endgame ring is to stop covering perches far above the final
+ * platform. */
+const FINAL_RING_VERTICAL_MARGIN: Fixed = fx.fromInt(40);
 
 /** The floor the boundary must never cross once the field is down to
  * FINAL_RING_FIGHTERS or fewer: enough width for that many fighters to
@@ -237,9 +276,21 @@ function findConvergencePlatform(arena: ArenaData): { minX: Fixed; maxX: Fixed }
  * wider than the single platform that centre sits on (see
  * findConvergencePlatform), so the ring can never span a chasm or a
  * dividing wall and give survivors on both sides false safety without
- * ever sharing standable ground. Vertical extent is left at the full
- * ground box -- height was never the reported defect and squeezing it
- * risks stranding fighters off every platform. */
+ * ever sharing standable ground.
+ *
+ * VERTICAL CONVERGENCE (2026-12-10 endgame-resolution pass): the top edge
+ * used to stay pinned to the whole-stage ground box's ceiling for the
+ * whole match. On tall stages that left every high perch permanently
+ * inside even the fully-closed ring -- a passive fighter knocked onto an
+ * upper platform could stand there doing nothing and win while the last
+ * active survivor got eliminated below (reproduced on the-quarry at
+ * production EASY difficulty). The closed ring now also contracts
+ * vertically onto the convergence platform's own surface plus a small
+ * standing margin, so "the last two share one piece of ground" applies
+ * in both axes and there is no safe perch to idle on. The bottom edge is
+ * deliberately left at the ground box: squeezing below the main floor
+ * would sweep fighters standing on ordinary ground and gains nothing,
+ * since every standable surface is at or above it. */
 function computeMinFinalHalfExtents(arena: ArenaData, ground: BlastRect, ringFighters: number): BlastRect {
   const centerX = fx.div(fx.add(arena.blastMaxX, arena.blastMinX), fx.fromInt(2));
   const desiredHalfW = fx.div(fx.mul(fx.fromInt(ringFighters), SPACE_PER_FIGHTER), fx.fromInt(2));
@@ -250,30 +301,51 @@ function computeMinFinalHalfExtents(arena: ArenaData, ground: BlastRect, ringFig
   // down onto exactly what a platform offers, not slightly beyond it).
   const platformHalfW = fx.div(fx.sub(platform.maxX, platform.minX), fx.fromInt(2));
   const minHalfW = fxMinNum(desiredHalfW, platformHalfW);
+  // Never extend past the whole-stage ground box in either axis: on stages
+  // whose convergence platform sits above the main floor (the-undercroft's
+  // bridge, the-atoll's centre island) platform.y + margin could otherwise
+  // land above ground.maxY, which would make the interpolated ceiling
+  // *rise* as the field thins instead of only ever tightening.
+  const finalMaxY = fxMinNum(fx.add(platform.y, FINAL_RING_VERTICAL_MARGIN), ground.maxY);
   return {
     minX: fx.sub(centerX, minHalfW),
     maxX: fx.add(centerX, minHalfW),
     minY: ground.minY,
-    maxY: ground.maxY,
+    maxY: finalMaxY,
   };
 }
 
-/** How many fighters the final ring is sized for: FINAL_RING_FIGHTERS,
- * unless the whole roster is smaller than that -- a 3-player lobby must
- * still end in exactly one survivor, so its final ring has to be smaller
- * than its full roster too (ringFighters < fighterCount always, for any
- * fighterCount >= 2), never "the whole lobby is permanently safe". */
-function finalRingFighterCount(fighterCount: number): number {
-  return Math.min(FINAL_RING_FIGHTERS, Math.max(1, fighterCount - 1));
-}
-
 /** The extents the blast rectangle is never allowed to shrink inside of
- * right now, for this alive count: the full ground box while most of the
- * field is alive, relaxing linearly toward computeMinFinalHalfExtents()
- * as fewer fighters remain. Final ring size and roster size are this one
- * formula, not independent numbers -- including for small lobbies, where
- * the ring is scaled down from fighterCount itself instead of the
- * roster-wide FINAL_RING_FIGHTERS constant. */
+ * right now, for this alive count: the full ground box while the whole
+ * field is alive, relaxing *continuously* toward the two-fighter duel
+ * floor (computeMinFinalHalfExtents, sized for exactly two) as the field
+ * thins. One interpolation over one interval -- fighterCount down to 2 --
+ * in both axes, so:
+ *
+ *   - at alive == fighterCount the floor is exactly the ground box and no
+ *     standable platform (nor any full-field spawn) can ever be swept;
+ *   - every elimination narrows it a little and it never expands again;
+ *   - at alive == 2 it is the duel-sized rectangle on the single
+ *     convergence platform, so the last two cannot keep circling on
+ *     separate ground or on a high perch outside the ring.
+ *
+ * CONTINUITY REWORK 2026-12-10: the previous formula interpolated only
+ * over [fighterCount, FINAL_RING_FIGHTERS] against a floor sized for the
+ * *current* alive count. That produced a hard discontinuity at the
+ * FINAL_RING_FIGHTERS boundary (the-quarry: safe width 578 at five alive
+ * snapping to 120 at four, ~230 units in a single elimination), which the
+ * sim's per-tick MAX_SHRINK_STEP movement cap then needed many seconds to
+ * chase -- long enough that a passive fighter parked on an upper platform
+ * could still be inside the lagging, stored ring when the last active
+ * fighter died and win without acting (reproduced on the-quarry at
+ * production EASY difficulty). Sizing the endpoint for the final two once
+ * and interpolating across the whole thinning interval removes the jump:
+ * the interpolation uses a smoothstep curve with a bounded slope at both
+ * ends, so the largest single-elimination target move is one small, even
+ * step the movement cap tracks within a fraction of a second, while the
+ * curve still holds the floor essentially at the ground box through the
+ * first several eliminations (novice-survival protection is unchanged
+ * early). */
 export function computeSafeExtents(
   arena: ArenaData,
   aliveCount: number,
@@ -282,104 +354,48 @@ export function computeSafeExtents(
   settings: MatchSettings | null = null,
 ): BlastRect {
   const ground = computeGroundHalfExtents(arena);
-  const ringFighters = finalRingFighterCount(fighterCount);
-  // The floor a fully-closed ring must never cross was previously sized
-  // once, for `ringFighters` (a roster-wide constant, capped at
-  // FINAL_RING_FIGHTERS=6) and then held constant for the rest of the
-  // match. That is correct while >= ringFighters are alive, but wrong
-  // once the field thins past that: a 20-fighter match that comes down to
-  // its last two survivors still got a floor sized for six, wide enough
-  // (or, on a stage whose convergence platform is roomier still, wider)
-  // that two cautious bots could circle inside it for the rest of the
-  // 10-minute regression ceiling without ever being forced to touch --
-  // exactly the seed-1003/the-foundry non-resolution this rework was
-  // supposed to make structurally impossible. The floor must keep
-  // shrinking as the field keeps thinning below ringFighters, all the
-  // way down to a final-duel size (2 fighters) once only two remain, so
-  // "every match resolves" no longer depends on how many of the last
-  // handful's original ring-size budget happen to still be alive.
-  const finalFloorFighters = Math.max(2, Math.min(ringFighters, aliveCount));
-  const minFinal = computeMinFinalHalfExtents(arena, ground, finalFloorFighters);
-  const denom = fighterCount > ringFighters ? fighterCount - ringFighters : 1;
-  const clampedAlive = Math.max(0, Math.min(aliveCount - ringFighters, denom));
-  // t = 1 while alive count is at/above the full roster, 0 once down to
-  // ringFighters or fewer. Raised to the 1/4 power (two sqrts) so
-  // protection is retained through most of the thinning field and only
-  // drops away sharply right at the end -- a handful of early
-  // eliminations must not meaningfully relax the ground guarantee (this
-  // is what a passive/novice fighter standing near an original spawn
-  // point relies on for the early minutes of a match; see
-  // packages/sim/test/bot.test.ts's EASY-difficulty novice-survival
-  // regression test).
+  // Fixed endpoint: the floor a final duel needs. Sizing it once (rather
+  // than re-sizing for the current alive count) is what makes the
+  // interpolation a single continuous path with no kink at the old
+  // FINAL_RING_FIGHTERS boundary.
+  const minFinal = computeMinFinalHalfExtents(arena, ground, 2);
+  // One thinning interval: full roster (t=1, full ground box) down to the
+  // last two (t=0, duel floor). Small lobbies use the same shape over
+  // their shorter interval, so a 3-player match still ends on ground
+  // smaller than its roster -- never "the whole lobby is permanently
+  // safe".
+  const denom = fighterCount > 2 ? fighterCount - 2 : 1;
+  const clampedAlive = Math.max(0, Math.min(aliveCount - 2, denom));
+  // Smoothstep (3f^2 - 2f^3), not the older f^1/4 curve. Both hold the
+  // floor at essentially the full ground box for the first several
+  // eliminations (a passive/novice near an original spawn stays protected
+  // in the opening minutes; see bot.test.ts's EASY novice-survival test),
+  // but smoothstep has a *bounded slope at both ends*: its first
+  // derivative is zero at f=0 and f=1, so no single elimination can move
+  // the floor by more than one even, smooth step (~40 world units on the
+  // widest stage, which the sim's MAX_SHRINK_STEP movement cap absorbs in
+  // a fraction of a second). The f^1/4 curve had an infinite derivative at
+  // f=0, so its final 3->2 elimination still snapped the floor by over 200
+  // units -- the exact discontinuity this rework exists to remove.
   const frac = fx.div(fx.fromInt(clampedAlive), fx.fromInt(denom));
-  let t = fx.sqrt(fx.sqrt(frac));
+  const threeF2 = fx.mul(fx.fromInt(3), fx.mul(frac, frac));
+  const twoF3 = fx.mul(fx.fromInt(2), fx.mul(frac, fx.mul(frac, frac)));
+  let t = fx.sub(threeF2, twoF3);
 
-  // Absolute stalemate override: the population-based protection above
-  // guarantees ground is safe for as long as the *whole* field is
-  // alive, which is correct but means a match where nobody ever gets
-  // eliminated (no combat, no boundary pressure) would otherwise never
-  // resolve. Past a long ceiling -- 1.25x the normal
-  // shrinkFullyClosedTick schedule, well beyond any measured real match
-  // length (110-207s) -- ground protection is allowed to relax on time
-  // alone, so every match provably ends even in the total-stalemate
-  // case. This does not affect normal play: it only ever bites after
-  // the ordinary shrink schedule has already been fully closed for a
-  // long while with no resolution.
-  //
-  // REVISED 2026-09-09 (bot pursuit/finish pass): was 3x, then 2x,
-  // *relative to shrinkFullyClosedTick*. Both put the point where
-  // relaxation *finishes* beyond this project's own 10-minute regression
-  // ceiling (packages/sim/test/arena-shrink.test.ts) -- seed 1003
-  // legitimately needed the override and didn't get it in time, failing
-  // `npm test`, twice.
-  //
-  // REVISED A THIRD TIME 2026-09-09 (integration-test regression pass):
-  // the 5-minute floor (Math.max(5min, shrinkFullyClosedTick)) below was
-  // itself wrong for the opposite direction -- test/dev configs that
-  // deliberately set a *tiny* shrinkFullyClosedTick (e.g. server/test/
-  // integration.test.ts uses 300 ticks = 5s, to force a fast resolvable
-  // match) got the override pinned to 5 minutes regardless, defeating
-  // the whole point of a fast-forced config and leaving a 3-player match
-  // with no combat stuck relying on ordinary boundary shrink alone.
-  // There is no floor needed: staleTick = shrinkFullyClosedTick already
-  // satisfies "never relax before the clock-driven term would have
-  // fully closed" for every settings value, small or large, because the
-  // clock term itself uses the same shrinkFullyClosedTick as its own
-  // denominator (see tickDenom above) and reaches full closure exactly
-  // then.
-  // REVISED AGAIN 2026-09-09 (ring-pacing attribution pass): tying the
-  // override's timing to shrinkFullyClosedTick was itself the bug --
-  // when the ring-pacing experiment raised shrinkFullyClosedTick from 4
-  // to 6 minutes to buy fighters more time to actually fight (see
-  // match-settings.ts), the override's 1.25x/2.25x multipliers scaled
-  // right along with it and pushed relax-finish out to 13.5 minutes,
-  // blowing through the 10-minute test ceiling again (arena-shrink.test
-  // seed 1003 hung). The override exists to bound *wall-clock* stalemate
-  // time, which has nothing to do with how fast the ordinary ring
-  // schedule runs, so it must not scale with shrinkFullyClosedTick at
-  // all. Now two absolute tick constants: override starts at 5 minutes
-  // (generous next to real observed match durations of 110-207s) and
-  // finishes relaxing 4 minutes later, at 9 minutes absolute -- fixed
-  // regardless of shrinkFullyClosedTick, comfortably inside the
-  // 10-minute test ceiling with a full minute of margin for eliminations
-  // to actually occur once the ring is tight.
-  //
-  // REVISED AGAIN 2026-09-09 (ring-pacing follow-up): a fixed 5-minute
-  // start still overlapped the *ordinary* schedule once the ring-pacing
-  // experiment raised shrinkFullyClosedTick to 6 minutes -- the override
-  // began relaxing ground protection at full alive count a full minute
-  // before the normal schedule had even finished closing, breaking the
-  // "ground is never swept while the field is full" invariant during
-  // completely ordinary play (caught by arena-shrink.test.ts's
-  // full-alive-count sweep, which checks every tick up to
-  // shrinkFullyClosedTick). The override's job is only to catch a
-  // genuine stalemate *after* the ordinary schedule has already run its
-  // course, so its start must never be earlier than shrinkFullyClosedTick
-  // itself -- start the same instant the ordinary schedule reaches full
-  // closure (or 5 minutes, whichever is later), then relax over the next
-  // 2 minutes. This tracks shrinkFullyClosedTick additively (a max, not a
-  // multiplier), so it can't blow up the way the old 1.25x/2.25x
-  // multipliers did.
+  // Absolute stalemate override: the population curve above guarantees the
+  // whole field its ground while the roster is full, so a match where
+  // nobody is ever eliminated (no combat at all) would otherwise keep that
+  // protection forever and never resolve. Once the ordinary clock schedule
+  // has reached full closure the remaining protection is allowed to relax
+  // on the clock alone over STALEMATE_OVERRIDE_RELAX_TICKS, so every match
+  // provably ends even in the total-stalemate case. Starting exactly at
+  // shrinkFullyClosedTick -- not earlier -- means ordinary play (and the
+  // full-roster "ground is never swept" invariant, which the existing
+  // tests sweep through the whole schedule) is untouched: the override can
+  // only begin relaxing the instant the clock term itself hits full
+  // closure. Tracking shrinkFullyClosedTick directly also keeps fast test
+  // configs (a deliberately tiny shrinkFullyClosedTick) fast, instead of
+  // pinning the override to an unrelated absolute wall-clock floor.
   const STALEMATE_OVERRIDE_RELAX_TICKS = 60 * 60 * 2; // 2 minutes to fully relax
   if (settings) {
     const staleTick = settings.shrinkFullyClosedTick;
@@ -406,32 +422,23 @@ export function computeCurrentBlastRect(
   settings: MatchSettings,
 ): BlastRect {
   const progress = computeShrinkProgress(tick, aliveCount, fighterCount, settings);
-  const halfW = fx.div(fx.sub(arena.blastMaxX, arena.blastMinX), fx.fromInt(2));
-  const halfH = fx.div(fx.sub(arena.blastMaxY, arena.blastMinY), fx.fromInt(2));
-  const centerX = fx.div(fx.add(arena.blastMaxX, arena.blastMinX), fx.fromInt(2));
-  const centerY = fx.div(fx.add(arena.blastMaxY, arena.blastMinY), fx.fromInt(2));
 
   const safe = computeSafeExtents(arena, aliveCount, fighterCount, tick, settings);
-  // The scheduled target for "fully closed" is the population-aware safe
-  // floor itself (not a fixed fraction) -- the ring closes exactly down
-  // to what's safe for who's left, no further.
-  const finalHalfW = fx.div(fx.sub(safe.maxX, safe.minX), fx.fromInt(2));
-  const finalHalfH = fx.div(fx.sub(safe.maxY, safe.minY), fx.fromInt(2));
-  const curHalfW = lerp(halfW, finalHalfW, progress);
-  const curHalfH = lerp(halfH, finalHalfH, progress);
-
-  let minX = fx.sub(centerX, curHalfW);
-  let maxX = fx.add(centerX, curHalfW);
-  let minY = fx.sub(centerY, curHalfH);
-  let maxY = fx.add(centerY, curHalfH);
-
-  // Belt-and-braces clamp to the same safe extents: guards against any
-  // future change to the interpolation above ever placing the boundary
-  // inside ground a currently-alive-sized field needs.
-  minX = fxMinNum(minX, safe.minX);
-  maxX = fxMaxNum(maxX, safe.maxX);
-  minY = fxMinNum(minY, safe.minY);
-  maxY = fxMaxNum(maxY, safe.maxY);
-
-  return { minX, maxX, minY, maxY };
+  // Interpolate each edge directly from the arena's authored blast edge
+  // (progress 0, the wide starting rectangle) toward the population-aware
+  // safe floor for the current alive count (progress 1). Edge-wise lerps
+  // (rather than shrinking half-extents about one fixed centre) reach the
+  // safe floor *exactly* at full closure even though the authored blast
+  // rectangle and the ground-derived floor have different centres and
+  // aspect ratios, and they keep the ring monotonically inside its prior
+  // self as progress rises. The safe floor is the tightest the ring is ever
+  // allowed to get for who is still alive, so interpolating onto it needs no
+  // extra clamp: progress is always in [0,1] and the floor is inside the
+  // authored blast rectangle on every axis.
+  return {
+    minX: lerp(arena.blastMinX, safe.minX, progress),
+    maxX: lerp(arena.blastMaxX, safe.maxX, progress),
+    minY: lerp(arena.blastMinY, safe.minY, progress),
+    maxY: lerp(arena.blastMaxY, safe.maxY, progress),
+  };
 }

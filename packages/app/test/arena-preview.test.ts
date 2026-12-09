@@ -52,11 +52,14 @@ test('preview bounds match the actual bounds three seconds (180 ticks) later', (
     }
   }
   // Ensure the samples exercise a moving boundary: returning the current
-  // rectangle instead of looking ahead must not pass this test.
+  // rectangle instead of looking ahead must not pass this test. Use a
+  // partially-thinned field (not alive=1): with a single survivor the ring
+  // is already fully closed to its duel floor, so the clock can no longer
+  // move it and a lookahead would (correctly) be identical.
   const tick = closingTick * 3 / 4;
   assert.notDeepEqual(
-    previewArenaBounds(arena, tick, 1, fighterCount, settings),
-    currentArenaBounds(computeCurrentBlastRect(arena, tick, 1, fighterCount, settings)),
+    previewArenaBounds(arena, tick, 10, fighterCount, settings),
+    currentArenaBounds(computeCurrentBlastRect(arena, tick, 10, fighterCount, settings)),
   );
 });
 
