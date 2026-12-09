@@ -270,18 +270,24 @@ function updateCoopDown() {
 function endGame() {
   if (testFlight) {                          // test flight: crashing costs nothing, just fly again
     plane.reset();
+    fx.clear(); effects.clear();             // a fresh take-off, not the wreckage of the last one
     snapCamera = true;
     hud.message('CRASHED · TRY AGAIN', 1.6);
     return;
   }
   if (training) {                            // crashing during training: no game over, just try again
     training.respawn();
+    fx.clear(); effects.clear();
     snapCamera = true;
     hud.message('CRASHED · TRY AGAIN', 2);
     return;
   }
   if (gameOver) return;
   gameOver = true;
+  // The run is over: stop simulating, so clear the transient power-up visuals now (the plane's buffs themselves are
+  // cleared at death, see Plane.hurt / crash). Keeps the results screen free of a frozen bubble or shock wave.
+  fx.clear();
+  plane.clearBuffs();             // also an "End run" (the plane is still alive) must not keep buff chips behind the results
   const acc = recordRunNow();
   const $ = id => document.getElementById(id);
   $('finalPlane').textContent = planeName;
@@ -398,10 +404,11 @@ function restart() {
   score = 0;
   kills = 0;
   resetDiag();
-  plane.reset();
+  plane.reset();                  // (also drops every power-up: no old buff or shield carries into the new run)
   weapons.clear();
   drops.clear();
-  fx.clear();
+  fx.clear();                     // shield bubble and EMP rings in the air are gone before the new take-off
+  effects.clear();                // and so are the explosion/fire/debris particles of the run that just ended
   waves.reset();
   restoreTrees();                 // stand up the trees knocked over last run
   takeOff();
@@ -486,6 +493,7 @@ function coopRespawn() {
 // the whole team is down (the host decides and tells everyone)
 function coopOver(m) {
   gameOver = true;
+  fx.clear();                            // no power-up boss/EMP visuals left frozen over the results screen
   const $ = id => document.getElementById(id);
   $('over').style.display = 'flex';
   $('finalCause').textContent = 'THE WHOLE TEAM IS DOWN';
@@ -599,6 +607,7 @@ function enterHangar() {
   document.getElementById('hud').style.display = 'none';
   if (touch) touch.show(false);
   weapons.clear(); drops.clear(); fx.clear(); effects.clear(); waves.reset();   // the battlefield is clean when you come back
+  plane.clearBuffs();                    // and so is the plane: no shield / timer survives the trip to the hangar
   hangar.enter();
   if (!Save.data.hangarTipsDone && !tips) {
     tips = new HangarTips(() => { tips = null; Save.setFlag('hangarTipsDone'); afterTips(); }, TOUCH);
@@ -811,10 +820,11 @@ function newLadderRound() {
   // missiles: whoever went down starts the next round with a fresh rack; a round you won, you keep what you have
   // left (the pylons keep reloading), so a whole level can't be won by emptying a full rack every round
   const keep = ladder.lastPoint === 'me' ? plane.missiles : null;
-  plane.reset();
+  plane.reset();                             // (also clears power-ups: a new round starts with none)
   if (keep !== null) plane.missiles = keep;
   ladderShots += weapons.shotsFired; ladderHits += weapons.shotsHit;
   weapons.clear();
+  fx.clear();                                // round boundary: no shock wave / bubble left from the last round
   weapons.missileMul = CFG.ladder.missileMul;
   snapCamera = true;
   spawnDuelist();
@@ -822,6 +832,7 @@ function newLadderRound() {
 }
 function ladderOver() {
   gameOver = true;
+  fx.clear();                            // the ladder's own planes never carry power-ups, but an EMP ring could still be up
   const $ = id => document.getElementById(id);
   const won = ladder.result === 'won', lv = ladder.level, S = ladder.skill;
   overButtons();
@@ -1077,6 +1088,7 @@ function onVersusScore(m) {
 // versus: the match is over. Final table, and the rating change if it was a rated match
 function onVersusOver(m) {
   gameOver = true;
+  fx.clear();                                  // the match is over: no power-up effect left over the final table
   const $ = id => document.getElementById(id);
   const me = coop.vs.me, mine = m.rows.find(r => r.peer === me);
   $('over').classList.add('vs');
@@ -1175,6 +1187,9 @@ function watchDowns() {
   if (meAlive && !plane.alive && plane.deathCause !== 'ENDED') {
     boomAt(plane.pos, 1.5, plane.forward().multiplyScalar(plane.speed));   // (1.5: the camera is close)
     plane.mesh.visible = false;
+    // solo: the run ends here and update() stops, so a shield bubble / EMP ring left in the air would sit frozen behind
+    // the results screen. (In co-op the game keeps running, so everyone's effects keep animating and must not be cut.)
+    if (!coop.active) fx.clear();
   }
   meAlive = plane.alive;
   if (!coop.active) { othersAlive.clear(); return; }

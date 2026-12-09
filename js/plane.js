@@ -43,6 +43,8 @@ export function buildPlaneMesh(color = 0x9fd2ff, accent = 0x2b6cb0) {
 }
 
 const _tip = new THREE.Vector3();
+// one step of a power-up timer: counts down while active, stops at exactly 0 (never lingers negative)
+const tickT = (t, dt) => (t > 0 ? Math.max(0, t - dt) : 0);
 
 export class Plane {
   // spec comes from the hangar blueprint (spec.js); if omitted, the stock values from config are used (that's the test path)
@@ -67,6 +69,18 @@ export class Plane {
     this.reset();
   }
 
+  // drop every timed power-up at once (respawn, new plane, restart, back to the hangar). Twin Cannon / Rapid Fire have
+  // two halves each: the cannon version (doubleT / rapidT) and the missile version (pairT / mRapidT); all of them go.
+  clearBuffs() {
+    this.doubleT = 0;              // twin cannon time remaining
+    this.rapidT = 0;               // rapid fire time remaining
+    this.pairT = 0;                // missile pairs (the missile version of Twin Cannon) time remaining
+    this.mRapidT = 0;              // rapid missiles (the missile version of Rapid Fire) time remaining
+    this.burnT = 0;                // afterburner time remaining
+    this.shieldT = 0;              // shield time remaining
+    this.shieldHp = 0;             // damage the shield can still absorb
+    this.pairN = 0;                // Missile Pairs counter (see weapons.pairDue)
+  }
   get maxHp() { return this.P.hp; }
 
   reset() {
@@ -78,13 +92,7 @@ export class Plane {
     this.alive = true;
     this.invuln = P.respawnInvuln;
     this.roll = 0;                 // track the roll angle, used for bank-to-turn and the camera
-    this.doubleT = 0;              // twin cannon time remaining
-    this.rapidT = 0;               // rapid fire time remaining
-    this.pairT = 0;                // missile pairs (the missile version of Twin Cannon) time remaining
-    this.mRapidT = 0;              // rapid missiles (the missile version of Rapid Fire) time remaining
-    this.burnT = 0;                // afterburner time remaining
-    this.shieldT = 0;              // shield time remaining
-    this.shieldHp = 0;             // damage the shield can still absorb
+    this.clearBuffs();             // a respawn / new plane / restart never carries an old power-up over
     this.missiles = P.missileStart ?? CFG.missile.startAmmo;
     this.reloadT = 0;              // time towards the next reloaded missile (pylons)
     this.gunCd = 0;
@@ -112,12 +120,16 @@ export class Plane {
     if (!this.alive) return;
     const P = this.P;
     if (this.invuln > 0) this.invuln -= dt;
-    if (this.doubleT > 0) this.doubleT -= dt;
-    if (this.rapidT > 0) this.rapidT -= dt;
-    if (this.pairT > 0) this.pairT -= dt;
-    if (this.mRapidT > 0) this.mRapidT -= dt;
-    if (this.burnT > 0) this.burnT -= dt;
-    if (this.shieldT > 0) { this.shieldT -= dt; if (this.shieldT <= 0) this.shieldHp = 0; }
+    // Timed power-ups count down to exactly 0, never below: the HUD and every "is it active" check read these
+    // directly, and a lingering -0.0000001 would keep a chip / bubble alive for one more frame after it expired.
+    this.doubleT = tickT(this.doubleT, dt);
+    this.rapidT = tickT(this.rapidT, dt);
+    this.pairT = tickT(this.pairT, dt);
+    this.mRapidT = tickT(this.mRapidT, dt);
+    this.burnT = tickT(this.burnT, dt);
+    // the shield expires on its timer OR when its hull is spent; either way both halves go together
+    this.shieldT = tickT(this.shieldT, dt);
+    if (this.shieldT <= 0 || this.shieldHp <= 0) { this.shieldT = 0; this.shieldHp = 0; }
 
     // afterburner power-up: top speed, cruise speed and turn rates all scaled up while it lasts
     const boost = this.burnT > 0 ? CFG.power.burnMul : 1;
@@ -265,10 +277,13 @@ export class Plane {
       const soak = Math.min(this.shieldHp, dmg);
       this.shieldHp -= soak;
       dmg -= soak;
+      // the shield's last point of hull is spent: it is gone this instant (the bubble must not hang on for the
+      // rest of the timer with no hull left, which is what the HUD and PowerFX used to show)
+      if (this.shieldHp <= 0) { this.shieldHp = 0; this.shieldT = 0; }
       if (dmg <= 0) return true;
     }
     this.hp -= dmg;
-    if (this.hp <= 0) { this.hp = 0; this.alive = false; this.deathCause = cause; }
+    if (this.hp <= 0) { this.hp = 0; this.alive = false; this.deathCause = cause; this.clearBuffs(); }
     return true;
   }
 
@@ -278,6 +293,7 @@ export class Plane {
     this.hp = 0;
     this.alive = false;
     this.deathCause = 'TERRAIN';
+    this.clearBuffs();             // nothing keeps ticking behind the results screen
   }
 
   heal(n) { this.hp = Math.min(this.P.hp, this.hp + n); }

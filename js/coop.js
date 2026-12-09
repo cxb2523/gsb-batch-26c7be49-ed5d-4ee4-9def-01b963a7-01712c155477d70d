@@ -278,7 +278,9 @@ export class Coop {
         const r = this.remotes.get(from);
         if (type === 'emp' && r) {                          // the EMP goes off where the teammate is
           g.applyPowerup('emp', { plane: r, weapons: g.weapons, enemies: g.waves.enemies, onEnemyHit: g.onEnemyHit, fx: g.fx });
-          g.net.broadcast({ t: 'emp', p: [r1(r.pos.x), r1(r.pos.y), r1(r.pos.z)] }, true);
+          // ...and everyone ELSE copies it. The picker gets the 'got' message above, which runs its own effect: sending
+          // 'emp' to them too pulsed a second shock wave (two rings per pickup, stacking up under repeated pickups).
+          g.net.broadcast({ t: 'emp', p: [r1(r.pos.x), r1(r.pos.y), r1(r.pos.z)] }, true, from);
         }
         return;
       }

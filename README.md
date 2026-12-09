@@ -208,6 +208,14 @@ Repair is always one third of all drops.
 
 Active power-ups show under your hull bar; power-ups on the radar are small colored squares.
 
+Buff rules, so the status and the picture always agree:
+
+- A shield disappears the instant its 60 points are used up (not when its 10 s run out), and its bubble goes with it.
+- Twin Cannon, Rapid Fire, Missile Pairs, Rapid Missiles and Afterburner stop affecting your guns and flying exactly when their countdown ends. The countdown chips read whole seconds and vanish on the same frame.
+- An EMP only clears enemy bullets and damages enemies inside its radius; its shock wave is recycled as soon as it has played out.
+- Restarting, changing plane, going back to the hangar, or going down clears every power-up and effect: nothing carries into the next run.
+- Effects are pooled (explosion particles, missile smoke, muzzle flashes, EMP rings), so long fights and repeated pickups can't grow the object count or stutter.
+
 ---
 
 ## 💾 Saving

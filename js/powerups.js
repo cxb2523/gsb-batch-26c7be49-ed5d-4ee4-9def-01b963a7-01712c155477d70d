@@ -55,7 +55,11 @@ export function applyPowerup(type, ctx) {
       plane.missiles = Math.min(plane.P.missileMax ?? CFG.missile.maxAmmo, plane.missiles + 3);
       return 'MISSILES +3';
     case 'double':
-      if (buffKind(plane, ctx.rand) === 'missile') { plane.pairT = CFG.drop.doubleDuration; return 'MISSILE PAIRS! (every other launch fires two)'; }
+      if (buffKind(plane, ctx.rand) === 'missile') {
+        plane.pairT = CFG.drop.doubleDuration;
+        plane.pairN = 0;                 // a fresh pickup starts the every-other-launch count from zero
+        return 'MISSILE PAIRS! (every other launch fires two)';
+      }
       plane.doubleT = CFG.drop.doubleDuration;
       return 'TWIN CANNON!';
     case 'rapid':
@@ -100,18 +104,27 @@ function emp({ plane, weapons, enemies, onEnemyHit, fx }) {
 }
 
 // Timed effects shown as HUD chips: [{ key, label }]
+// Every label is a whole number of seconds left, rounded UP (Math.ceil): "1s" shows while at least a second remains,
+// and the chip disappears on the same frame the effect does. (Math.round used to print "0s" for an effect that was
+// still active for up to half a second, so the countdown looked like it disagreed with the game.)
+const secs = t => `${Math.ceil(t)}s`;
 export function activeBuffs(plane) {
   const out = [];
   if (plane.shieldT > 0 && plane.shieldHp > 0) out.push({ key: 'shield', label: `SHIELD ${Math.ceil(plane.shieldHp)}` });
-  if (plane.doubleT > 0) out.push({ key: 'double', label: `TWIN ${plane.doubleT.toFixed(0)}s` });
-  if (plane.rapidT > 0) out.push({ key: 'rapid', label: `RAPID ${plane.rapidT.toFixed(0)}s` });
-  if (plane.pairT > 0) out.push({ key: 'double', label: `PAIRS ${plane.pairT.toFixed(0)}s` });
-  if (plane.mRapidT > 0) out.push({ key: 'rapid', label: `RAPID M ${plane.mRapidT.toFixed(0)}s` });
-  if (plane.burnT > 0) out.push({ key: 'afterburner', label: `BURNER ${plane.burnT.toFixed(0)}s` });
+  if (plane.doubleT > 0) out.push({ key: 'double', label: `TWIN ${secs(plane.doubleT)}` });
+  if (plane.rapidT > 0) out.push({ key: 'rapid', label: `RAPID ${secs(plane.rapidT)}` });
+  if (plane.pairT > 0) out.push({ key: 'double', label: `PAIRS ${secs(plane.pairT)}` });
+  if (plane.mRapidT > 0) out.push({ key: 'rapid', label: `RAPID M ${secs(plane.mRapidT)}` });
+  if (plane.burnT > 0) out.push({ key: 'afterburner', label: `BURNER ${secs(plane.burnT)}` });
   return out;
 }
 
 /* ---------- Visual effects: shield bubble around the player, EMP shock wave ---------- */
+// A fixed pool of EMP shock-wave meshes is created up front and reused. Before this, every EMP pickup made a new
+// Mesh + Material; a player chaining EMPs (or a long busy run) grew the scene without bound, and picking up several
+// in one frame allocated a whole batch at once (the visible hitch). Now: at most MAX_PULSES rings, no allocation
+// during play, and a pulse is recycled the moment its wave has played out (or right away when a new one needs a slot).
+const MAX_PULSES = 4;
 export class PowerFX {
   constructor(scene) {
     this.scene = scene;
@@ -121,27 +134,47 @@ export class PowerFX {
     );
     this.bubble.visible = false;
     scene.add(this.bubble);
+    // one shared geometry for every pulse (never disposed while the game runs)
     this.pulseGeo = new THREE.SphereGeometry(1, 24, 16);
+    // pre-built rings: all start hidden, and each gets its own material so opacity can fade independently
     this.pulses = [];
+    this.pool = [];
+    for (let i = 0; i < MAX_PULSES; i++) {
+      const m = new THREE.Mesh(this.pulseGeo, new THREE.MeshBasicMaterial({
+        color: POWERUPS.emp.color, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide,
+      }));
+      m.visible = false;
+      scene.add(m);
+      this.pool.push(m);
+    }
   }
 
+  // start a shock wave at `pos`. Never allocates: reuses a free (or the oldest) ring.
   pulse(pos) {
-    const m = new THREE.Mesh(this.pulseGeo, new THREE.MeshBasicMaterial({
-      color: POWERUPS.emp.color, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide,
-    }));
+    let m = this.pool.find(x => !this.pulses.some(p => p.m === x));   // a free slot first
+    if (!m) {                                                          // all busy: recycle the oldest
+      let oldest = this.pulses[0];
+      for (const p of this.pulses) if (p.t > oldest.t) oldest = p;
+      this.pulses.splice(this.pulses.indexOf(oldest), 1);
+      m = oldest.m;
+    }
     m.position.copy(pos);
-    this.scene.add(m);
+    m.scale.setScalar(1);
+    m.material.opacity = 0.45;
+    m.visible = true;
     this.pulses.push({ m, t: 0 });
   }
 
   update(dt, plane) {
-    const on = plane.alive && plane.shieldT > 0 && plane.shieldHp > 0;
+    // The bubble follows the shield exactly: it needs a live plane, time left AND hull left. All three were checked
+    // before, but a shield whose hull hit zero kept its timer (HUD chip and bubble stayed on); plane.js now zeroes both.
+    const on = !!(plane.alive && plane.shieldT > 0 && plane.shieldHp > 0);
     this.bubble.visible = on;
     if (on) {
       this.bubble.position.copy(plane.pos);
       this.bubble.scale.setScalar((plane.P.radius || CFG.plane.radius) * 1.6);
       // faint on purpose: the chase camera looks through it, so it must never hide the enemies ahead
-      this.bubble.material.opacity = 0.05 + 0.07 * (plane.shieldHp / CFG.power.shieldHp);
+      this.bubble.material.opacity = 0.05 + 0.07 * Math.min(1, plane.shieldHp / CFG.power.shieldHp);
     }
     for (let i = this.pulses.length - 1; i >= 0; i--) {
       const p = this.pulses[i];
@@ -149,12 +182,16 @@ export class PowerFX {
       const k = Math.min(1, p.t / 0.6);
       p.m.scale.setScalar(20 + k * CFG.power.empRadius);
       p.m.material.opacity = 0.45 * (1 - k);
-      if (k >= 1) { this.scene.remove(p.m); if (p.m.material.dispose) p.m.material.dispose(); this.pulses.splice(i, 1); }
+      if (k >= 1) {                       // played out: hide and recycle (the mesh stays in the pool, no dispose)
+        p.m.visible = false;
+        this.pulses.splice(i, 1);
+      }
     }
   }
 
+  // remove every running effect from the screen (restart / hangar / new plane); the pool itself is kept
   clear() {
-    for (const p of this.pulses) this.scene.remove(p.m);
+    for (const p of this.pulses) p.m.visible = false;
     this.pulses.length = 0;
     this.bubble.visible = false;
   }
