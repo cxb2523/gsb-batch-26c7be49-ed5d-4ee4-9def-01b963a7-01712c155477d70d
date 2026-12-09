@@ -14,23 +14,50 @@ function ascSort(a: Intersection, b: Intersection) {
     return a.distance - b.distance;
 }
 
-function intersectObject(object: Object3D, raycaster: Raycaster, intersects: Intersection[], recursive: boolean) {
-    if (!object.visible || !raycaster.layers.test(object.netInteractionLayer)) {
+/**
+ * Walk an object subtree and collect ray intersections into `intersects`.
+ *
+ * The picking filter is applied consistently along the whole hierarchy chain:
+ * - Visibility is inherited from every ancestor. Once a node or any of its
+ *   ancestors has `visible === false`, the node and its entire subtree are
+ *   skipped. Hidden subtrees are therefore never tested and do not even cost
+ *   a traversal of their descendants.
+ * - The interaction layer of every visited node is resolved through its
+ *   chain-aware {@link Object3D.netInteractionLayer} and tested against the
+ *   raycaster mask. The check runs on every picking entry path (single object,
+ *   object list and whole scene), so objects excluded by the interaction layer
+ *   can never contribute a hit or influence the nearest-distance result.
+ *
+ * Layer membership is per-object (a descendant may belong to a different
+ * interaction layer than its parent), so a layer mismatch only skips raycasting
+ * that node; the recursion still visits its children. A visibility failure is
+ * different: visibility is inherited, so the whole subtree is pruned.
+ */
+function collectObjectIntersections(
+    object: Object3D,
+    raycaster: Raycaster,
+    intersects: Intersection[],
+    recursive: boolean,
+    inheritedVisible: boolean,
+): void {
+    const chainVisible = inheritedVisible && object.visible;
+    if (!chainVisible) {
         return;
     }
 
-    if (TypeAssert.isDrawable(object)) {
-        if (raycaster._camera) {
-            object._updateMatrixByViewIndependentScale(raycaster._camera, raycaster._viewHeight);
+    if (raycaster.layers.test(object.netInteractionLayer)) {
+        if (TypeAssert.isDrawable(object)) {
+            if (raycaster._camera) {
+                object._updateMatrixByViewIndependentScale(raycaster._camera, raycaster._viewHeight);
+            }
+            object.raycast(raycaster, intersects);
         }
-        object.raycast(raycaster, intersects);
     }
 
     if (recursive) {
         const children = object.children;
         for (let i = 0, l = children.length; i < l; i++) {
-            const o = children[i];
-            intersectObject(o, raycaster, intersects, true);
+            collectObjectIntersections(children[i], raycaster, intersects, true, chainVisible);
         }
     }
 }
@@ -170,7 +197,7 @@ export class Raycaster {
      * @param intersects if given, the result will be store here.
      */
     intersectObject(object: Object3D, recursive: boolean, intersects: Intersection[] = []) {
-        intersectObject(object, this, intersects, recursive);
+        collectObjectIntersections(object, this, intersects, recursive, true);
         return intersects.sort(ascSort);
     }
 
@@ -184,7 +211,7 @@ export class Raycaster {
             ManagedContentBridge.raycastList(objects, recursive, intersects, this);
         } else {
             for (let i = 0, l = objects.length; i < l; i++) {
-                intersectObject(objects[i], this, intersects, recursive);
+                collectObjectIntersections(objects[i], this, intersects, recursive, true);
             }
         }
         return intersects.sort(ascSort);
@@ -194,7 +221,7 @@ export class Raycaster {
         if (hasManagedContentAPI() && ManagedContentBridge.isContentOwnGeometricData()) {
             ManagedContentBridge.raycastScene(scene, intersects, this);
         } else {
-            this.intersectObjects([scene], true, intersects);
+            collectObjectIntersections(scene, this, intersects, true, true);
         }
         return intersects.sort(ascSort);
     }

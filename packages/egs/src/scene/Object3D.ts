@@ -169,6 +169,10 @@ export class Object3D extends ElementEventDispatcher implements SerializerableDe
 
     private onLayerChange: Listener<number> = _m => {
         this._netLayer = undefined;
+        // netInteractionLayer falls back to netLayer when no explicit
+        // interactionLayers is set, so it must be invalidated together with
+        // the net layer cache.
+        this._netInteractionLayer = undefined;
         this.notifySceneChange();
         ContentBridge.sceneNodeSyncLayers(this);
     };
