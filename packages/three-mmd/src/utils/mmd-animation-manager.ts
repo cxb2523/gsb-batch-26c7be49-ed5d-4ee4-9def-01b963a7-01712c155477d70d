@@ -37,17 +37,54 @@ const playAnimation = (
 /** Seconds a single update may advance before physics restarts from the new pose. */
 const PHYSICS_RESET_STEP = 2
 
+/** Track prefix used by {@link MMD} bone tracks (`.bones[index].property`). */
+const BONE_TRACK_PREFIX = '.bones'
+
+/** Matches the camera's own rotation tracks (`.quaternion` / `.rotation[...]`). */
+const CAMERA_ROTATION_TRACK = /^\.(?:quaternion|rotation)(?:\[|$)/
+
+const normalizeDelay = (delayTime: number | undefined): number => {
+  if (delayTime == null || !Number.isFinite(delayTime) || delayTime < 0)
+    return 0
+  return delayTime
+}
+
+const clipHasBoneTrack = (clip: AnimationClip): boolean =>
+  clip.tracks.some(track => track.name.startsWith(BONE_TRACK_PREFIX))
+
+const clipHasCameraRotationTrack = (clip: AnimationClip): boolean =>
+  clip.tracks.some(track => CAMERA_ROTATION_TRACK.test(track.name))
+
+const animationHasCameraRotationTrack = (
+  animation: AnimationClip | AnimationClip[] | undefined,
+): boolean => {
+  if (animation == null)
+    return false
+
+  return (Array.isArray(animation) ? animation : [animation]).some(clipHasCameraRotationTrack)
+}
+
 export class MMDAnimationManager {
   private audio?: Audio
+  /** Whether the delayed start window of the current loop has already been consumed. */
+  private audioCycleStarted = false
   private audioDelay = 0
-  private audioDuration?: number
 
+  private audioDuration?: number
+  /** Seconds accumulated inside the current global loop (or the free-running clock). */
   private audioElapsed = 0
-  private audioStarted = false
-  private audioStartedByManager = false
+  /** Whether the manager itself called play() for the playback currently sounding. */
+  private audioOwnedByManager = false
 
   private camera?: Camera
   private cameraMixer?: AnimationMixer
+  /**
+   * When the camera clip authors its own rotation, the animated quaternion seeds
+   * the look-at up vector (preserving authored roll). Look-at-only clips must
+   * use the canonical world up every frame, otherwise the previous look-at
+   * result feeds back through `camera.up` and accumulates roll across loops.
+   */
+  private cameraRotationTrack = false
   private cameraTarget?: Object3D
   private readonly duration?: number
   private readonly models = new Map<MMD, AnimationMixer>()
@@ -84,6 +121,7 @@ export class MMDAnimationManager {
 
       const cameraOptions = options as MMDAnimationOptions
       this.camera = object
+      this.cameraRotationTrack = animationHasCameraRotationTrack(cameraOptions.animation)
 
       if (cameraOptions.animation != null) {
         const target = new Object3D()
@@ -103,11 +141,11 @@ export class MMDAnimationManager {
 
       const audioOptions = options as AudioAnimationOptions
       this.audio = object
-      this.audioDelay = audioOptions.delayTime ?? 0
+      this.audioDelay = normalizeDelay(audioOptions.delayTime)
       this.audioDuration = object.buffer?.duration
       this.audioElapsed = 0
-      this.audioStarted = object.isPlaying
-      this.audioStartedByManager = false
+      this.audioCycleStarted = false
+      this.audioOwnedByManager = false
       return this
     }
     else {
@@ -152,21 +190,24 @@ export class MMDAnimationManager {
       this.camera = undefined
       this.cameraMixer = undefined
       this.cameraTarget = undefined
+      this.cameraRotationTrack = false
       return this
     }
     else if (object.type === 'Audio') {
       if (this.audio !== object)
         return this
 
-      if (this.audioStartedByManager && object.isPlaying)
+      // Only audio the manager started is ours to stop. Playback started by the
+      // host (or by any other code) keeps running after the manager drops it.
+      if (this.audioOwnedByManager && object.isPlaying)
         object.stop()
 
       this.audio = undefined
       this.audioDelay = 0
       this.audioDuration = undefined
       this.audioElapsed = 0
-      this.audioStarted = false
-      this.audioStartedByManager = false
+      this.audioCycleStarted = false
+      this.audioOwnedByManager = false
       return this
     }
     else {
@@ -180,45 +221,85 @@ export class MMDAnimationManager {
     for (const [mmd, mixer] of this.models)
       this.updateMMD(mmd, mixer, delta, options)
 
-    if (this.camera != null && this.cameraMixer != null && this.cameraTarget != null) {
-      this.cameraMixer.update(delta)
-      const camera = this.camera as Camera & { updateProjectionMatrix?: () => void }
-      camera.updateProjectionMatrix?.()
-      this.camera.up.set(0, 1, 0)
-      this.camera.up.applyQuaternion(this.camera.quaternion)
-      this.camera.lookAt(this.cameraTarget.position)
-    }
+    this.updateCamera(delta)
 
     return this
   }
 
-  private updateAudio(delta: number) {
-    if (this.audio == null)
+  /** Rearms the delayed start for a fresh loop and releases owned playback. */
+  private beginAudioLoop() {
+    this.audioCycleStarted = false
+
+    if (this.audioOwnedByManager && this.audio?.isPlaying)
+      this.audio.stop()
+
+    this.audioOwnedByManager = false
+  }
+
+  /** Starts the managed soundtrack once per loop at `delayTime`, inside its audible window. */
+  private startAudioWithinWindow(audio: Audio) {
+    if (this.audioCycleStarted)
       return
-
-    this.audioElapsed += delta
-
-    if (this.duration != null) {
-      while (this.audioElapsed >= this.duration) {
-        this.audioElapsed -= this.duration
-        if (this.audio.isPlaying)
-          this.audio.stop()
-        this.audioStarted = false
-        this.audioStartedByManager = false
-      }
-    }
 
     const audioEnd = this.audioDuration == null
       ? Number.POSITIVE_INFINITY
       : this.audioDelay + this.audioDuration
 
-    if (!this.audioStarted && this.audioElapsed >= this.audioDelay && this.audioElapsed <= audioEnd) {
-      this.audioStarted = true
-      if (!this.audio.isPlaying) {
-        this.audio.play()
-        this.audioStartedByManager = true
+    // The window is [delay, delay + bufferDuration]; the trailing silence of
+    // the global loop (after audioEnd and before duration) never starts it.
+    if (this.audioElapsed < this.audioDelay || this.audioElapsed > audioEnd)
+      return
+
+    this.audioCycleStarted = true
+
+    // If the audio is already playing (e.g. started externally after being
+    // registered), do not issue play() and do not claim ownership of it.
+    if (!audio.isPlaying) {
+      audio.play()
+      this.audioOwnedByManager = true
+    }
+  }
+
+  private updateAudio(delta: number) {
+    const audio = this.audio
+    if (audio == null)
+      return
+
+    this.audioElapsed += delta
+
+    if (this.duration != null) {
+      // Close every global loop boundary crossed by this step (a stalled tab
+      // or a seek may span several loops at once).
+      while (this.audioElapsed >= this.duration) {
+        this.audioElapsed -= this.duration
+        this.beginAudioLoop()
       }
     }
+
+    this.startAudioWithinWindow(audio)
+  }
+
+  private updateCamera(delta: number) {
+    const { camera, cameraMixer, cameraTarget } = this
+    if (camera == null || cameraMixer == null || cameraTarget == null)
+      return
+
+    cameraMixer.update(delta)
+
+    // FOV (and any other projection parameter) is animated by the mixer.
+    const cameraWithProjection = camera as Camera & { updateProjectionMatrix?: () => void }
+    cameraWithProjection.updateProjectionMatrix?.()
+
+    // Re-anchor the look-at up vector to the canonical world up on every
+    // frame. For clips that author a rotation track, seed from the freshly
+    // animated quaternion so authored roll is preserved; for look-at-only
+    // clips using the previous look-at result would feed roll back into the
+    // next frame and make the orientation drift across loops.
+    camera.up.set(0, 1, 0)
+    if (this.cameraRotationTrack)
+      camera.up.applyQuaternion(camera.quaternion)
+
+    camera.lookAt(cameraTarget.position)
   }
 
   private updateMMD(
@@ -229,7 +310,7 @@ export class MMDAnimationManager {
   ) {
     let skeletalAnimationLooped = false
     const onLoop = (event: { action: { getClip: () => AnimationClip } }) => {
-      if (!event.action.getClip().tracks.some(track => track.name.startsWith('.bones'))) {
+      if (!clipHasBoneTrack(event.action.getClip())) {
         return
       }
 
@@ -248,12 +329,19 @@ export class MMDAnimationManager {
     mmd.updateAnimation(mixer)
     mmd.beforePhysics(options)
 
-    // A loop or a long step (a seek, a stalled tab) leaves the bodies far from the new pose.
+    // A loop returns the bones to the loop-start pose and a long step (a seek,
+    // a stalled tab) lands far from the simulated state; either way the physics
+    // must re-anchor to the pose that was just evaluated. A normal frame step
+    // is too small to disturb the continuous simulation and must not reset.
     if (skeletalAnimationLooped || Math.abs(delta) > PHYSICS_RESET_STEP)
       mmd.physics?.reset?.()
 
+    // The reset above still runs on a physics-disabled frame so no stale
+    // simulation state is carried into the next enabled frame; only the step
+    // itself is skipped.
     if (options?.physics !== false)
       mmd.physics?.update(delta)
+
     mmd.afterPhysics(options)
   }
 }

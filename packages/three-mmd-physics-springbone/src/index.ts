@@ -97,7 +97,13 @@ export const MMDSpringBonePhysics: PhysicsFactory = (mmd) => {
 
     reset: () => {
       accumulator = 0
-      manager.reset()
+      // Re-capture each joint's rest orientation and tail state from the bones
+      // as they are right now. At a loop boundary the manager has just evaluated
+      // the loop-start pose, so hair and skirts re-stabilize from the new pose
+      // with zero Verlet velocity instead of snapping back to the bind pose
+      // captured when the physics was created and carrying the previous
+      // round's swing into the next loop.
+      manager.setInitState()
     },
 
     setGravity: (value: Vector3) => {
