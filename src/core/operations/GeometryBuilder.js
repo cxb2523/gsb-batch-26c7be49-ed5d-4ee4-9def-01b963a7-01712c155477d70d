@@ -100,6 +100,13 @@ export class GeometryBuilder {
 
 			const key = relevantAttributes[ i ];
 			const refAttr = refAttributes[ key ];
+			if ( ! refAttr ) {
+
+				// the reference geometry does not provide this attribute so nothing to initialize
+				continue;
+
+			}
+
 			const type = refAttr.array.constructor;
 			if ( ! attributeData[ key ] ) {
 
@@ -125,20 +132,44 @@ export class GeometryBuilder {
 
 	}
 
+	// returns the reference geometry attribute for the given key, or a compatible attribute
+	// matching the first operand's layout when the geometry does not provide the attribute.
+	// This keeps result attributes consistent with the first brush even when the second
+	// brush has a different number or type of attributes.
+	_getGeometryAttribute( geometry, key ) {
+
+		const attr = geometry.attributes[ key ];
+		if ( attr ) {
+
+			return attr;
+
+		}
+
+		const reference = this.attributeData[ key ];
+		if ( reference ) {
+
+			// build a zero-filled stand-in attribute with the result's expected layout
+			const vertexCount = geometry.attributes.position.count;
+			return new BufferAttribute(
+				new reference.type( vertexCount * reference.itemSize ),
+				reference.itemSize,
+				reference.normalized,
+			);
+
+		}
+
+		throw new Error( `CSG Operations: Attribute ${ key } not available on geometry.` );
+
+	}
+
 	// init and cache all the attribute data for the given indices so we can use it to append interpolated attribute data
 	initInterpolatedAttributeData( geometry, matrix, normalMatrix, i0, i1, i2 ) {
 
 		const { attributeData, interpolatedFields } = this;
-		const { attributes } = geometry;
 
 		for ( const key in attributeData ) {
 
-			const attr = attributes[ key ];
-			if ( ! attr ) {
-
-				throw new Error( `CSG Operations: Attribute ${ key } not available on geometry.` );
-
-			}
+			const attr = this._getGeometryAttribute( geometry, key );
 
 			// handle normals and positions specially because they require transforming
 			let v0, v1, v2;
@@ -244,16 +275,10 @@ export class GeometryBuilder {
 			indexMap.set( index, attributeData.position.count );
 			indexData.push( attributeData.position.count );
 
-			const { attributes } = geometry;
 			for ( const key in attributeData ) {
 
 				const arr = attributeData[ key ];
-				const attr = attributes[ key ];
-				if ( ! attr ) {
-
-					throw new Error( `CSG Operations: Attribute ${ key } not available on geometry.` );
-
-				}
+				const attr = this._getGeometryAttribute( geometry, key );
 
 				// specially handle the position and normal attributes because they require transforms
 				const itemSize = attr.itemSize;
@@ -309,7 +334,9 @@ export class GeometryBuilder {
 			const buffer = arr.array.buffer;
 
 			let attr = attributes[ key ];
-			if ( ! attr || attr.count < count || attr.array.type !== type ) {
+			// recreate the attribute when it is missing, too small, or has an incompatible layout
+			// (checking the array constructor rather than the non-existent ".type" property)
+			if ( ! attr || attr.count < count || attr.array.constructor !== type || attr.itemSize !== itemSize ) {
 
 				// create the attribute if it doesn't exist yet
 				attr = new BufferAttribute( new type( length ), itemSize, normalized );
@@ -318,41 +345,56 @@ export class GeometryBuilder {
 
 			}
 
-			// copy the data
-			attr.array.set( new type( buffer, 0, length ), 0 );
+			// copy the data and clear any stale tail from a previously larger result so no
+			// leftover vertices remain reachable after shrinking the geometry
+			const destination = attr.array;
+			destination.fill( 0, length );
+			destination.set( new type( buffer, 0, length ), 0 );
+			attr.normalized = normalized;
 			attr.needsUpdate = true;
 
 		}
 
 		// remove or update the index appropriately
 		const indexCount = groupIndices.reduce( ( v, arr ) => arr.count + v, 0 );
-		if ( ! target.index || index.count < indexCount || index.array.type !== Uint32Array ) {
+		if ( ! target.index || index.count < indexCount || index.array.constructor !== Uint32Array ) {
 
 			target.setIndex( new BufferAttribute( new Uint32Array( indexCount ), 1 ) );
 			needsDisposal = true;
 
 		}
 
+		// clear any stale index values before repopulating so a smaller result cannot
+		// reference indices beyond the written range
+		target.index.array.fill( 0, indexCount );
+
 		// initialize the groups
 		target.clearGroups();
 
 		let offset = 0;
-		for ( let i = 0, l = Math.min( groupOrder.length, groupIndices.length ); i < l; i ++ ) {
+		for ( let i = 0, l = groupOrder.length; i < l; i ++ ) {
 
-			const { index, materialIndex } = groupOrder[ i ];
-			const { count } = groupIndices[ index ];
-			const buffer = groupIndices[ index ].array.buffer;
-			if ( count !== 0 ) {
+			const { index: groupIndex, materialIndex } = groupOrder[ i ];
+			const indexData = groupIndices[ groupIndex ];
 
-				target.index.array.set( new Uint32Array( buffer, 0, count ), offset );
-				target.addGroup( offset, count, materialIndex );
-				offset += count;
+			// skip groups the builder never populated (empty results, hollow operations,
+			// or group slots beyond what this operation produced) so no invalid or empty
+			// groups are ever added to the geometry
+			if ( ! indexData || indexData.count === 0 ) {
+
+				continue;
 
 			}
 
+			const { count } = indexData;
+			const groupBuffer = indexData.array.buffer;
+			target.index.array.set( new Uint32Array( groupBuffer, 0, count ), offset );
+			target.addGroup( offset, count, materialIndex );
+			offset += count;
+
 		}
 
-		// update the draw range
+		// update the draw range to exactly cover the written groups
 		target.setDrawRange( 0, offset );
 
 		// remove the bounds tree if it exists because its now out of date
@@ -389,11 +431,17 @@ export class GeometryBuilder {
 
 		}
 
-		groupIndices.forEach( arr => {
+		// release any group slots beyond the first material group so repeated operations
+		// on geometries with fewer groups do not retain the high-water allocation and
+		// stale slots cannot leak into subsequent results
+		const retainedGroupSlots = Math.min( groupIndices.length, 1 );
+		for ( let i = 0; i < retainedGroupSlots; i ++ ) {
 
-			arr.clear();
+			groupIndices[ i ].clear();
 
-		} );
+		}
+
+		groupIndices.length = retainedGroupSlots;
 		this.clearIndexMap();
 
 	}

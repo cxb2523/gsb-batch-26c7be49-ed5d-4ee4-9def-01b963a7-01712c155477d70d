@@ -95,7 +95,16 @@ export class Evaluator {
 
 		}
 
-		// prepare the attribute data buffer information
+		// release builders left over from a larger previous batch so they do not retain
+		// stale attribute data and high-water buffers for the lifetime of the evaluator
+		if ( geometryBuilders.length > targetBrushes.length ) {
+
+			geometryBuilders.length = targetBrushes.length;
+
+		}
+
+		// prepare the attribute data buffer information. Each builder is reset independently
+		// so a failure on one result cannot leave stale state that would contaminate the others.
 		targetBrushes.forEach( ( brush, i ) => {
 
 			geometryBuilders[ i ].initFromGeometry( a.geometry, attributes );
@@ -103,71 +112,95 @@ export class Evaluator {
 
 		} );
 
-		// run the operation to fill the list of attribute data
-		debug.init();
-		performOperation( a, b, operations, triangleSplitter, geometryBuilders, { useGroups } );
-		debug.complete();
+		try {
 
-		// get the materials and group ranges
-		const aGroups = this.getGroupRanges( a.geometry );
-		const aMaterials = GeometryUtils.getMaterialList( aGroups, a.material );
+			// run the operation to fill the list of attribute data
+			debug.init();
+			performOperation( a, b, operations, triangleSplitter, geometryBuilders, { useGroups } );
+			debug.complete();
 
-		const bGroups = this.getGroupRanges( b.geometry );
-		const bMaterials = GeometryUtils.getMaterialList( bGroups, b.material );
-		bGroups.forEach( g => g.materialIndex += aMaterials.length );
+			// get the materials and group ranges
+			const aGroups = this.getGroupRanges( a.geometry );
+			const aMaterials = GeometryUtils.getMaterialList( aGroups, a.material );
 
-		// get the full set of groups and materials
-		const materials = [ ...aMaterials, ...bMaterials ];
-		let groups = [ ...aGroups, ...bGroups ].map( ( group, index ) => ( { ...group, index } ) );
+			const bGroups = this.getGroupRanges( b.geometry );
+			const bMaterials = GeometryUtils.getMaterialList( bGroups, b.material );
+			bGroups.forEach( g => g.materialIndex += aMaterials.length );
 
-		// adjust the groups
-		if ( ! useGroups ) {
+			// get the full set of groups and materials
+			const materials = [ ...aMaterials, ...bMaterials ];
+			let groups = [ ...aGroups, ...bGroups ].map( ( group, index ) => ( { ...group, index } ) );
 
-			groups = [ { start: 0, count: Infinity, index: 0, materialIndex: 0 } ];
+			// adjust the groups
+			if ( ! useGroups ) {
 
-		} else if ( useGroups && consolidateGroups ) {
+				groups = [ { start: 0, count: Infinity, index: 0, materialIndex: 0 } ];
 
-			// use the same material for any group thats pointing to the same material in different slots
-			// so we can merge these groups later
-			groups = GeometryUtils.useCommonMaterials( groups, materials );
-			groups.sort( ( a, b ) => a.materialIndex - b.materialIndex );
+			} else if ( useGroups && consolidateGroups ) {
 
-		}
-
-		// apply groups and attribute data to the geometry
-		targetBrushes.forEach( ( brush, i ) => {
-
-			const targetGeometry = brush.geometry;
-			geometryBuilders[ i ].buildGeometry( targetGeometry, groups );
-
-			// assign brush A's transform to the result so the geometry is in a stable position
-			a.matrixWorld.decompose( brush.position, brush.quaternion, brush.scale );
-			brush.updateMatrix();
-			brush.matrixWorld.copy( a.matrixWorld );
-
-			if ( useGroups ) {
-
-				brush.material = materials;
-
-				if ( consolidateGroups ) {
-
-					GeometryUtils.joinGroups( targetGeometry.groups );
-
-				}
-
-				if ( removeUnusedMaterials ) {
-
-					brush.material = GeometryUtils.removeUnusedMaterials( targetGeometry.groups, materials );
-
-				}
-
-			} else {
-
-				brush.material = materials[ 0 ];
+				// use the same material for any group thats pointing to the same material in different slots
+				// so we can merge these groups later
+				groups = GeometryUtils.useCommonMaterials( groups, materials );
+				groups.sort( ( a, b ) => a.materialIndex - b.materialIndex );
 
 			}
 
-		} );
+			// apply groups and attribute data to the geometry
+			targetBrushes.forEach( ( brush, i ) => {
+
+				const targetGeometry = brush.geometry;
+				geometryBuilders[ i ].buildGeometry( targetGeometry, groups );
+
+				// assign brush A's transform to the result so the geometry is in a stable position
+				a.matrixWorld.decompose( brush.position, brush.quaternion, brush.scale );
+				brush.updateMatrix();
+				brush.matrixWorld.copy( a.matrixWorld );
+
+				if ( useGroups ) {
+
+					if ( targetGeometry.groups.length === 0 ) {
+
+						// empty result (e.g. intersection of disjoint solids) — make sure no
+						// materials or groups from a previous result remain on the brush
+						brush.material = [];
+
+					} else {
+
+						brush.material = materials;
+
+						if ( consolidateGroups ) {
+
+							GeometryUtils.joinGroups( targetGeometry.groups );
+
+						}
+
+						if ( removeUnusedMaterials ) {
+
+							brush.material = GeometryUtils.removeUnusedMaterials( targetGeometry.groups, materials );
+
+						}
+
+					}
+
+				} else {
+
+					brush.material = materials[ 0 ];
+
+				}
+
+			} );
+
+		} catch ( error ) {
+
+			// make sure the evaluator stays usable after a failure: clear every builder so no
+			// partially written attribute, group, or index data leaks into the next request,
+			// reset the splitter, and surface the failure to the caller
+			geometryBuilders.forEach( builder => builder.clear() );
+			triangleSplitter.reset();
+			debug.complete();
+			throw error;
+
+		}
 
 		return wasArray ? targetBrushes : targetBrushes[ 0 ];
 
@@ -258,6 +291,7 @@ export class Evaluator {
 	reset() {
 
 		this.triangleSplitter.reset();
+		this.geometryBuilders.forEach( builder => builder.clear() );
 
 	}
 
