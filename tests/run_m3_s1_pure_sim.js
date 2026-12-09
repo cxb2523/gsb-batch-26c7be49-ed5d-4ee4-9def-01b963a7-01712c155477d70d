@@ -105,6 +105,10 @@ function runBuiltHtmlScenario(modeKey, heroDiff, seed) {
     pits: pits.map(p => ({ x: Number(p.x.toFixed(6)), w: Number(p.w.toFixed(6)) })),
     pipes: pipes.map(p => ({ x: Number(p.x.toFixed(6)), h: Number(p.h.toFixed(6)) })),
     heroCooldownRemaining,
+    heroCooldownTotal,
+    barrelCatchUp: Number(barrelCatchUp.toFixed(6)),
+    barrelWarned: activeSim ? activeSim.state.barrelWarned : false,
+    stopCause: activeSim ? activeSim.state.stopCause : null,
   }),
   fn: { startGame, setHeroDifficulty, stepActiveSim, startJump, endJump, triggerHeroSpawn },
 };`;

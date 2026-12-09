@@ -38,3 +38,24 @@ from playwright.async_api import async_playwright
 ## Regression Policy
 - Every bug fix must include a manual or automated verification step showing the fix works (see `docs/ai/mistakes.md` for examples, e.g. the ZOOM initialization-order bug).
 - Log the bug in `docs/ai/mistakes.md` before writing the fix.
+
+## Headless Pure-Sim Suites (since v2.6 / v2.7)
+The simulation, replay engine, and storage layer are also factored into dependency-free Node modules under `src/`, verified by zero-dependency Node scripts in `tests/` (run with the project's Node, no install step):
+
+| Suite | Covers |
+|-------|--------|
+| `run_m3_s1_pure_sim.js` | Pure-node sim vs built `index.html` bit-exact parity, RL bot weights, determinism, build hygiene |
+| `run_m4_s1_replay_engine.js` | Replay encode/verify, 1,000-run randomized determinism property test, tamper rejection, payload budgets |
+| `run_m4_s2_replay_ui_storage.js` | IndexedDB/memory-fallback storage, GC, replay playback UX, leaderboard isolation |
+| `run_m5_round_flow.js` | Integer-tick cooldown readiness/progress, geometry-driven barrel warn/contact, timeout-vs-death settlement, cross-mode replay parity incl. multiplayer, storage round-trip, long-run memory/timing stability |
+| `run_v2_6_regressions.js` | DOM/modal/settlement-screen regressions against the built single file |
+
+```bash
+# Rebuild the single-file game from src/template.html + inlined modules, then run all suites:
+node scripts/build.js
+for f in tests/run_m3_s1_pure_sim.js tests/run_m4_s1_replay_engine.js \
+         tests/run_m4_s2_replay_ui_storage.js tests/run_m5_round_flow.js \
+         tests/run_v2_6_regressions.js; do node "$f"; done
+```
+- The pre-v2.6 `run_m1_*` / `run_m2_*` suites target the removed monolithic `update(dt)` architecture and are superseded by M3–M5; they are retained only as historical artifacts.
+- Determinism rule: any timer that affects gameplay must be expressed in whole fixed ticks, and collision/rendering must share one geometry helper, so identical seed + inputs reproduce per-frame snapshots across two runs and after a storage round-trip.

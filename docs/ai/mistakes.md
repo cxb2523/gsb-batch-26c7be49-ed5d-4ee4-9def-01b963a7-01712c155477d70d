@@ -15,6 +15,14 @@
 
 ---
 
+### [2026-12-10] — Replay verification hard-coded heroDiff='normal', diverging from multiplayer's hard default
+- **Summary**: A bit-identical live-vs-live multiplayer run still failed replay verification: the replay snapshot's `heroCooldownTotal` differed (30 vs 35 frames).
+- **Root Cause**: `verifyReplay()` (and the UI's `startReplay()`/`startGame()`) built the replay sim with `heroDiff: header.heroDiff || 'normal'`. Multiplayer replays record `heroDiff: null`, but the sim's `MODES.multiplayer.defaultHeroDiff` is `'hard'` (cooldownScale 0.75 vs normal's 0.65), so the replay ran on a different cooldown scale than the live run.
+- **Affected Files/Modules**: `src/sim/replay.js`, `src/template.html`
+- **Detection Method**: New `tests/run_m5_round_flow.js` RF-RP-01 determinism test failed only inside the full suite (multiplayer scenario), then a targeted probe traced the diff to `heroCooldownTotal`.
+- **Correction**: Resolve replay difficulty through `MODES[modeKey].defaultHeroDiff` before falling back to `'normal'`, in both `verifyReplay` and the UI; route `startGame` through `resolveModeConfig` so live and replay share one config path.
+- **Prevention Rule**: Never hard-code a mode-specific default in a secondary code path. Any place that constructs a sim must derive its config from the same `resolveModeConfig`/`MODES` registry the live run uses; add a cross-mode (including multiplayer) replay parity test whenever a new mode is introduced.
+
 ### [2026-07-08 02:50 IST] — CI failing on every push since repo creation
 - **Summary**: All 20+ CI runs failed from the moment the repo was created from golden-template.
 - **Root Cause**: `.github/workflows/ci.yml` inherited from golden-template as a generic stub (every step is `echo "TODO..."`), written for a project with a real build/lint/test/typecheck pipeline. This is a static, dependency-free HTML/JS project with none of that tooling, so the stub steps were never replaced per the template's own "After Creating from Template" setup checklist.

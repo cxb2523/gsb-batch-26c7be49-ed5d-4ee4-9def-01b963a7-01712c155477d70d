@@ -23,9 +23,9 @@
     CLEAR_HELD: 6
   };
 
-  const VALID_MODES = { villain: true, hero: true };
+  const VALID_MODES = { villain: true, hero: true, multiplayer: true };
   const VALID_DIFFS = { easy: true, normal: true, hard: true, insane: true };
-  const VALID_CAUSES = { pit: true, enemy: true, barrel: true, cap: true };
+  const VALID_CAUSES = { pit: true, enemy: true, barrel: true, timeout: true, cap: true };
 
   const B64_ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const B64_LUT = new Int16Array(128).fill(-1);
@@ -243,6 +243,9 @@
     if(envelope.modeKey === 'hero' && !VALID_DIFFS[envelope.heroDiff]){
       return { ok: false, error: 'Invalid heroDiff' };
     }
+    if(envelope.modeKey !== 'hero' && envelope.heroDiff !== null){
+      return { ok: false, error: 'heroDiff only valid for hero mode' };
+    }
     if(!VALID_CAUSES[envelope.stopCause]){
       return { ok: false, error: 'Invalid stopCause' };
     }
@@ -281,21 +284,34 @@
   function verifyReplay(envelope, SimModule){
     const dec = decodeReplay(envelope, SimModule);
     if(!dec.ok) return dec;
+    // Resolve the replay's hero difficulty the same way createSim() does: hero mode
+    // defaults to 'normal', but other modes may declare their own defaultHeroDiff
+    // (multiplayer defaults to 'hard'). Hard-coding 'normal' here previously made
+    // multiplayer replays run with the wrong cooldown scale and diverge from live.
+    const modeDefaults = SimModule.MODES[dec.header.modeKey] || {};
+    const replayHeroDiff = dec.header.heroDiff || modeDefaults.defaultHeroDiff || 'normal';
     const sim = SimModule.createSim({
       modeKey: dec.header.modeKey,
-      heroDiff: dec.header.heroDiff || 'normal',
+      heroDiff: replayHeroDiff,
       seed: dec.header.seed
     });
     const events = dec.events;
     let evIdx = 0;
 
-    for(let t = 0; t < dec.header.finalTick; t++){
+    // Drive the replay tick-by-tick. Inputs recorded at a tick are applied before that
+    // tick's step; inputs recorded on the final tick (e.g. a jump pressed in the same
+    // frame the round ends) are still applied so live and replay states stay identical.
+    while(sim.state.simTicks < dec.header.finalTick && sim.state.gameState === 'playing'){
       while(evIdx < events.length && events[evIdx].tick === sim.state.simTicks){
         applyEvent(sim, events[evIdx].code);
         evIdx++;
       }
-      if(sim.state.gameState !== 'playing') break;
       sim.step();
+    }
+    // Drain any remaining events stamped exactly on the final tick.
+    while(evIdx < events.length && events[evIdx].tick === sim.state.simTicks){
+      applyEvent(sim, events[evIdx].code);
+      evIdx++;
     }
 
     const actualScore = Math.floor(sim.state.score);

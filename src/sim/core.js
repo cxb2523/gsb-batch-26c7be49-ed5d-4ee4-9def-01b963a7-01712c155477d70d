@@ -7,7 +7,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function(){
   'use strict';
 
-  const SIM_VERSION = '2.6.0-sim1';
+  const SIM_VERSION = '2.7.0-sim1';
   const WORLD_W = 490;
   const WORLD_H = 720;
   const GROUND_Y_RATIO = 0.78;
@@ -15,6 +15,19 @@
   const FIXED_DT = 1 / 60;
   const MP_MAX_TICKS = 7200;
   const MP_RAMP_DURATION_SEC = 120;
+
+  // Spiked barrel geometry / chase tuning (2026-12-10: single source of truth shared
+  // by sim collision, warning logic and the canvas renderer in template.html).
+  // Touch means the barrel's leading spike edge reaches the runner's leading-left side,
+  // and that test may only run while the runner is actually stuck on a bush.
+  const BARREL_SIZE = 90;
+  const BARREL_SPIKE_LENGTH = 14;
+  const BARREL_SPIKE_TIP_RADIUS = BARREL_SIZE / 2 + BARREL_SPIKE_LENGTH;
+  const BARREL_BASE_X = -BARREL_SIZE * 0.66;
+  const BARREL_CATCHUP_RATE_PER_SEC = 1 / 1.1;
+  const BARREL_RELAX_RATE_PER_SEC = 2;
+  const BARREL_WARN_GAP_PX = 60; // warning fires once the spike tip is within this gap of the runner
+  const BARREL_WARN_CATCHUP = 0.05; // legacy visual red-veil threshold, kept for render parity
 
   const RL_NET_SIZES = [21, 64, 64, 5];
   const RL_ACTION_HOLD_MS = [0, 17, 100, 200, 320];
@@ -159,6 +172,13 @@
     return 55 - Math.min(25, mult * 8);
   }
 
+  // Shared barrel placement math. Pure function of (catchUp, playerX) so the renderer
+  // and every collision/warning test derive positions from exactly the same formula.
+  function getBarrelSpikeEdge(catchUp, playerX){
+    const barrelX = BARREL_BASE_X + catchUp * (playerX - BARREL_BASE_X + BARREL_SIZE * 0.5);
+    return barrelX + BARREL_SIZE / 2 + BARREL_SPIKE_TIP_RADIUS;
+  }
+
   function resolveModeConfig(modeKey, heroDiff){
     const key = MODES[modeKey] ? modeKey : 'villain';
     const base = Object.assign({}, BASE_MODE, MODES[key]);
@@ -203,6 +223,7 @@
       heroCooldownTotal: 0,
       barrelRoll: 0,
       barrelCatchUp: 0,
+      barrelWarned: false,
       playerStuckTimer: 0,
       jumpHoldTime: 0,
       jumpKeyDown: false,
@@ -312,6 +333,9 @@
       else if(kind === 'bush') spawnBush();
       else if(kind === 'enemy') spawnEnemy();
       else return false;
+      // Cooldown is tracked in whole fixed ticks (frames): integer decrement guarantees
+      // it reaches exactly 0 on a deterministic frame, and that frame always emits
+      // 'cooldownReady' so the UI can never miss the ready signal (2026-12-10 fix).
       state.heroCooldownTotal = Math.round(getBaseSpawnInterval(state.speedMult) * activeMode.cooldownScale);
       state.heroCooldownRemaining = state.heroCooldownTotal;
       if(events) events.push('spawnTrap');
@@ -350,8 +374,15 @@
           spawnObstacle();
         }
       } else if(state.heroCooldownRemaining > 0){
-        state.heroCooldownRemaining = Math.max(0, state.heroCooldownRemaining - dt * 60);
-        events.push(state.heroCooldownRemaining === 0 ? 'cooldownReady' : 'cooldownUpdate');
+        // Integer frame countdown: remaining is always a whole-tick count, so the
+        // progress bar (remaining/total) and the real remaining time can never drift.
+        state.heroCooldownRemaining -= 1;
+        if(state.heroCooldownRemaining <= 0){
+          state.heroCooldownRemaining = 0;
+          events.push('cooldownReady');
+        } else {
+          events.push('cooldownUpdate');
+        }
       }
 
       if(activeMode.useRlRunner){
@@ -452,22 +483,27 @@
       }
 
       if(p.stuck){
-        const prevCatchUp = state.barrelCatchUp;
-        state.barrelCatchUp += dt / 1.1;
+        state.barrelCatchUp += dt * BARREL_CATCHUP_RATE_PER_SEC;
         if(state.barrelCatchUp > 1) state.barrelCatchUp = 1;
-        if(prevCatchUp <= 0.05 && state.barrelCatchUp > 0.05) events.push('barrelWarn');
       } else {
-        state.barrelCatchUp = Math.max(0, state.barrelCatchUp - dt * 2);
+        state.barrelCatchUp = Math.max(0, state.barrelCatchUp - dt * BARREL_RELAX_RATE_PER_SEC);
       }
       state.barrelRoll -= state.worldSpeed * 1.3;
 
-      const barrelSize = 90;
-      const spikeLength = 14;
-      const spikeTipRadius = barrelSize / 2 + spikeLength;
-      const barrelBaseX = -barrelSize * 0.66;
-      const barrelX = barrelBaseX + state.barrelCatchUp * (p.x - barrelBaseX + barrelSize * 0.5);
-      const barrelCenterX = barrelX + barrelSize / 2;
-      const barrelSpikeRightEdge = barrelCenterX + spikeTipRadius;
+      // Single geometry pipeline for the barrel: the warning threshold and the touch
+      // kill threshold are both derived from the actual spike-tip x position, so the
+      // warning can never desync from the final verdict (2026-12-10 fix).
+      const barrelSpikeRightEdge = getBarrelSpikeEdge(state.barrelCatchUp, p.x);
+      const gapToRunner = p.x - barrelSpikeRightEdge;
+      if(p.stuck && gapToRunner <= BARREL_WARN_GAP_PX && !state.barrelWarned){
+        state.barrelWarned = true;
+        events.push('barrelWarn');
+      } else if(!p.stuck){
+        // Re-arm the warning once the runner escapes, so a later re-stuck warns again.
+        state.barrelWarned = false;
+      }
+      // Touch ends the round ONLY while stuck: leading spike edge at or past the
+      // runner's left edge. No stuck state => no barrel kill, regardless of gap.
       if(p.stuck && barrelSpikeRightEdge >= p.x){
         return finish('barrel', events);
       }
@@ -497,7 +533,11 @@
         enemies: state.enemies.map(e => ({ x: Number(e.x.toFixed(6)), y: Number(e.y.toFixed(6)), alive: e.alive })),
         pits: state.pits.map(p => ({ x: Number(p.x.toFixed(6)), w: Number(p.w.toFixed(6)) })),
         pipes: state.pipes.map(p => ({ x: Number(p.x.toFixed(6)), h: Number(p.h.toFixed(6)) })),
-        heroCooldownRemaining: state.heroCooldownRemaining
+        heroCooldownRemaining: state.heroCooldownRemaining,
+        heroCooldownTotal: state.heroCooldownTotal,
+        barrelCatchUp: Number(state.barrelCatchUp.toFixed(6)),
+        barrelWarned: state.barrelWarned,
+        stopCause: state.stopCause
       };
     }
 
@@ -520,6 +560,14 @@
     FIXED_DT,
     MP_MAX_TICKS,
     MP_RAMP_DURATION_SEC,
+    BARREL_SIZE,
+    BARREL_SPIKE_LENGTH,
+    BARREL_SPIKE_TIP_RADIUS,
+    BARREL_BASE_X,
+    BARREL_CATCHUP_RATE_PER_SEC,
+    BARREL_RELAX_RATE_PER_SEC,
+    BARREL_WARN_GAP_PX,
+    BARREL_WARN_CATCHUP,
     RL_NET_SIZES,
     RL_ACTION_HOLD_MS,
     RL_FRAME_SKIP,
@@ -532,6 +580,7 @@
     rlForward,
     createPrng,
     getBaseSpawnInterval,
+    getBarrelSpikeEdge,
     resolveModeConfig,
     createSim
   };

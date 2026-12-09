@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.7.0] - 2026-12-10
+### Fixed
+- **Hero Trap Cooldown Cohesion:** Cooldown is now tracked in whole fixed-tick frames (integer countdown) instead of per-frame float subtraction, so it reaches exactly zero on a deterministic frame that always emits `cooldownReady`; the ready flash can no longer be skipped. UI progress is reconciled from authoritative sim state on every sync, so displayed progress and real remaining time can never drift.
+- **Spiked Barrel Contact Judgment:** Warning and touch verdict now share one geometry pipeline (`getBarrelSpikeEdge`). The warning fires when the leading spike tip comes within `BARREL_WARN_GAP_PX` of the runner, and the round ends exactly when the tip reaches the runner's left edge — only while the runner is stuck on a bush. Eliminated premature kills (ending while still at a distance) and contact-without-end cases. Warning re-arms after the runner jumps free and is re-stuck.
+- **Timeout Is Not a Death:** Rounds ending on the time limit keep `player.dead = false`; the settlement screen shows the distinct timeout flavor ("Survived the full 120 seconds!") instead of treating the runner as crushed.
+- **Multiplayer Replay Default Difficulty:** Replay verification and playback now resolve `heroDiff` through the mode's `defaultHeroDiff` (multiplayer = hard) instead of hard-coding `normal`, fixing live-vs-replay cooldown divergence in 2P Versus.
+### Added
+- **2P Versus Mode (120s Timed Round):** Wired the existing `multiplayer` sim mode into the start screen, leaderboard (new `multiplayer` bucket/tab), and replay pipeline; replays support `multiplayer` mode and `timeout` stop cause with integrity-hash validation.
+- **Round-Flow Regression Suite (`tests/run_m5_round_flow.js`):** 12 tests covering exact-frame cooldown readiness, frame-exact progress ratio, barrel warn/contact geometry and stuck gating, timeout-vs-barrel settlement, per-frame replay determinism across all modes, storage round-trip, tamper rejection, and long-run memory/timing stability.
+- **Shared Barrel Geometry Constants:** `BARREL_*` constants and `getBarrelSpikeEdge()` exported from the sim and consumed by the canvas renderer so visuals and collision use identical math.
+
 ## [2.5.0] - 2026-11-25
 ### Added
 - **6-Character Arcade Player Name:** Auto-assigns a random name from 48 Spike Sprint themed defaults on first launch and persists it via `localStorage` (with safe in-memory fallback).

@@ -2,6 +2,18 @@
 <!-- DYNAMIC FILE — updated by AI agents after each meaningful implementation sub-step -->
 <!-- Newest entries first -->
 
+### 2026-12-10 — Round-Flow Cohesion Fixes (v2.7.0)
+- **What Changed**:
+  - `src/sim/core.js`: integer-frame hero cooldown with guaranteed `cooldownReady` on the zero frame; shared `BARREL_*` constants + `getBarrelSpikeEdge()`; barrel warn/touch driven by one geometry pipeline and gated on `player.stuck`; `barrelWarned` re-arm flag; snapshot exposes cooldown total, barrel catch-up/warned, stop cause; `SIM_VERSION` → `2.7.0-sim1`.
+  - `src/sim/replay.js`: validates `multiplayer` mode and `timeout` cause; `verifyReplay` resolves `heroDiff` via the mode's `defaultHeroDiff`; replay loop drains final-tick inputs.
+  - `src/template.html`: cooldown UI reconciled from sim state each sync with state-transition ready flash; renderer uses shared barrel geometry; `endGame` honors sim dead-state on timeout; 2P Versus start card, leaderboard bucket/tab; `startGame`/`startReplay` use unified mode-config resolution.
+  - `src/bridge/contract.js`: restored missing module required by `scripts/build.js` (extracted from the previously built `index.html`).
+  - `tests/run_m5_round_flow.js`: new 12-test regression suite; `tests/run_m3_s1_pure_sim.js` probe synced to the expanded snapshot schema.
+- **Why**: Repair breakpoints between trap placement, stuck-chase, and settlement; guarantee replay reproducibility and stable long-run performance.
+- **Affected Areas**: Pure simulation, replay encode/verify, storage round-trip, single-file UI, build pipeline, automated tests.
+- **Risks / Follow-ups**: Pre-M3 legacy suites (`run_m1_*`, `run_m2_*`) still fail on the removed `update(dt)` architecture and remain superseded by M3–M5; consider retiring or rewriting them against the pure-sim API.
+
+
 ## Entry Template
 ### 2026-11-24 — v2.0 Release (Steps 1–4 Completed)
 - Implemented `BASE_MODE`/`MODES` registry, atomic spawners, story hook, opt-in lore card, and reversible responsive zoom floor (Step 1).

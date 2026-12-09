@@ -27,10 +27,12 @@ A single-file, browser-based endless runner game ("Spike Sprint") for casual pla
 | `.github/`, `.claude/`, `.agents/`, `gemini/` | Cross-tool AI instructions inherited from golden-template |
 
 ## Domain Terminology
-- **Barrel chaser**: spiked barrel visible at ~1/3 size on far-left edge; surges toward player only if stuck on a bush; game ends the instant its leading edge touches the player (not on full crossing)
+- **Barrel chaser**: spiked barrel visible at ~1/3 size on far-left edge; surges toward player only if stuck on a bush; game ends the instant its leading spike tip touches the runner's left edge (not on full crossing), and only while the runner is stuck
 - **Stuck state**: player collides with a bush and cannot proceed until jumping away
 - **Speed multiplier**: global scalar applied to world scroll speed and score accrual rate
-- **Session high score**: highest score reached across all restarts within the current page load; not persisted after refresh (no localStorage/backend)
+- **Hero cooldown**: frame-integer countdown shared by the three trap buttons; reaches exactly zero on a fixed tick that emits the ready prompt, with the UI bar derived from the same remaining/total frame counts
+- **2P Versus (multiplayer)**: timed 120-second round (7,200 fixed ticks) where one side places traps and the runner jumps; reaching the time limit ends the round as `timeout` (runner survives, not a death), distinct from a barrel `barrel` crush
+- **Session high score**: highest score reached across all restarts within the current page load; leaderboard entries persist via localStorage and replay envelopes via IndexedDB (with in-memory fallbacks)
 
 ## Major Integration Boundaries
 None — fully self-contained client-side game with no external APIs, databases, or services.
