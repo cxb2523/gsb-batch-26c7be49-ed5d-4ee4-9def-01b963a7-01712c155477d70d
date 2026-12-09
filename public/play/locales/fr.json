@@ -398,6 +398,7 @@
       "incomplete": "Sélectionnez deux coins avant de confirmer le minage groupé.",
       "submitting": "Envoi de {count} blocs par lots de chunk.",
       "cancelled": "Sélection de minage groupé effacée.",
+      "rejected": "Le lot sélectionné a été rejeté. Ajustez les coins puis confirmez à nouveau.",
       "resultTitle": "Minage terminé · {count} blocs",
       "noDropsSaved": "Aucune ressource enregistrée · capacité et probabilités appliquées",
       "protected": "La sélection touche {count} blocs protégés. Aucun bloc ne peut être envoyé."

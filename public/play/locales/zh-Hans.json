@@ -398,6 +398,7 @@
       "incomplete": "确认批量挖掘前，请先选择两个角点。",
       "submitting": "正在按区块批次提交 {count} 个方块。",
       "cancelled": "已清除批量挖掘选择范围。",
+      "rejected": "该批次提交被拒绝。请调整选区角点后重新确认。",
       "resultTitle": "挖掘完成 · {count} 个方块",
       "noDropsSaved": "没有掉落物存入背包 · 已应用容量与掉落概率",
       "protected": "选区包含 {count} 个受保护方块，无法提交任何方块。"

@@ -398,6 +398,7 @@
       "incomplete": "Selecciona dos esquinas antes de confirmar la minería masiva.",
       "submitting": "Enviando {count} bloques por lotes de chunk.",
       "cancelled": "Selección de minería masiva borrada.",
+      "rejected": "El lote seleccionado fue rechazado. Ajusta las esquinas y confirma de nuevo.",
       "resultTitle": "Minería completada · {count} bloques",
       "noDropsSaved": "No se guardaron recursos · se aplicaron la capacidad y las probabilidades",
       "protected": "La selección toca {count} bloques protegidos. No se enviará ningún bloque."

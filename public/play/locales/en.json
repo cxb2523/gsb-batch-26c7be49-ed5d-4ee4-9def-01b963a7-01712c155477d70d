@@ -398,6 +398,7 @@
       "incomplete": "Select two corners before confirming bulk mining.",
       "submitting": "Submitting {count} blocks in chunk batches.",
       "cancelled": "Bulk mining selection cleared.",
+      "rejected": "The selected batch was rejected. Adjust the corners and confirm again.",
       "resultTitle": "Mining complete · {count} blocks",
       "noDropsSaved": "No drops saved · backpack capacity and drop rolls applied",
       "protected": "Selection touches {count} protected blocks. No blocks can be submitted."

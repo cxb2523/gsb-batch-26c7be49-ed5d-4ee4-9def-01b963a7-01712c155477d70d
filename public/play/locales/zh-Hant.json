@@ -398,6 +398,7 @@
       "incomplete": "確認批次挖掘前，請先選擇兩個角點。",
       "submitting": "正在按區塊批次提交 {count} 個方塊。",
       "cancelled": "已清除批次挖掘選取範圍。",
+      "rejected": "該批次提交被拒絕。請調整選取範圍角點後重新確認。",
       "resultTitle": "挖掘完成 · {count} 個方塊",
       "noDropsSaved": "沒有掉落物存入背包 · 已套用容量與掉落機率",
       "protected": "選區包含 {count} 個受保護方塊，無法提交任何方塊。"

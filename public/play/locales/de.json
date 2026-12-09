@@ -398,6 +398,7 @@
       "incomplete": "Vor dem Massenabbau zwei Ecken auswählen.",
       "submitting": "{count} Blöcke werden in Chunk-Stapeln gesendet.",
       "cancelled": "Massenabbau-Auswahl gelöscht.",
+      "rejected": "Die ausgewählte Charge wurde abgelehnt. Passe die Ecken an und bestätige erneut.",
       "resultTitle": "Abbau abgeschlossen · {count} Blöcke",
       "noDropsSaved": "Keine Beute gespeichert · Kapazität und Fundchancen wurden angewendet",
       "protected": "Die Auswahl berührt {count} geschützte Blöcke. Es können keine Blöcke gesendet werden."

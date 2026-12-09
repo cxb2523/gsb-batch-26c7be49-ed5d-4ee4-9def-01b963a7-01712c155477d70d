@@ -121,7 +121,12 @@ export function createMiningController({
     return activeSwing;
   }
 
-  function queueBatchMine(blocks, { authorization = "" } = {}) {
+  function queueBatchMine(blocks, {
+    authorization = "",
+    collapseBlocks: plannedCollapseBlocks = [],
+    collapseBatches: plannedCollapseBatches = [],
+    rewardBlocks: plannedRewardBlocks = [],
+  } = {}) {
     if (authorization !== "debug") {
       onStatus("Bulk mining requires an authorized debug or explosive action.");
       return null;
@@ -144,7 +149,6 @@ export function createMiningController({
     const limit = Math.max(1, Math.trunc(Number(maxBatchBlocks) || BULK_MINING_MAX_SELECTION_BLOCKS));
     const selected = [];
     for (const source of Array.isArray(blocks) ? blocks : []) {
-      if (selected.length >= limit) break;
       const block = normalizeMiningBlock(source);
       if (!block || isBlockPending(block)) continue;
       if (isBlockProtected(block)) {
@@ -156,12 +160,31 @@ export function createMiningController({
       const validation = validateMiningTarget(block, { checkReach: false });
       if (!validation.ok) continue;
       selected.push(block);
+      if (selected.length > limit) {
+        // Reject the whole batch atomically: a truncated submission would
+        // desync the world from the reward settlement.
+        onStatus(translate(
+          "main.bulkMining.tooLarge",
+          `Selection exceeds the ${limit}-block debug limit.`,
+          { max: limit },
+        ));
+        return null;
+      }
     }
     const uniqueBlocks = uniqueMiningBlocks(selected);
     if (!uniqueBlocks.length) {
       onStatus("The bulk selection contains no mineable blocks.");
       return null;
     }
+
+    const submittedKeys = new Set(uniqueBlocks.map(damageKey));
+    const collapseBlocks = uniqueMiningBlocks(
+      Array.isArray(plannedCollapseBlocks) ? plannedCollapseBlocks : [],
+    ).filter((block) => submittedKeys.has(damageKey(block)));
+    const rewardBlocks = uniqueMiningBlocks(
+      Array.isArray(plannedRewardBlocks) ? plannedRewardBlocks : [],
+    ).filter((block) => submittedKeys.has(damageKey(block)));
+    const collapseBatches = normalizeCollapseBatches(plannedCollapseBatches, submittedKeys);
 
     const first = uniqueBlocks[0];
     const def = blockDef(first.blockId);
@@ -181,8 +204,9 @@ export function createMiningController({
       storedRewardCount: null,
       minedBlockCount: uniqueBlocks.length,
       blocks: uniqueBlocks.map((block) => ({ ...block })),
-      collapseBlocks: [],
-      rewardBlocks: [],
+      collapseBlocks: collapseBlocks.map((block) => ({ ...block })),
+      collapseBatches,
+      rewardBlocks: rewardBlocks.map((block) => ({ ...block })),
       rewardGroups: [],
       pendingDeltas: uniqueBlocks.map((block) => ({
         worldX: block.worldX,
@@ -642,6 +666,24 @@ function uniqueMiningBlocks(blocks = []) {
     if (seen.has(key)) continue;
     seen.add(key);
     output.push(normalized);
+  }
+  return output;
+}
+
+// Keeps only the collapse batches whose blocks are part of the submitted set,
+// so the pending record always mirrors the actual submission.
+function normalizeCollapseBatches(batches, submittedKeys) {
+  const output = [];
+  for (const batch of Array.isArray(batches) ? batches : []) {
+    const blocks = uniqueMiningBlocks(Array.isArray(batch?.blocks) ? batch.blocks : [])
+      .filter((block) => submittedKeys.has(damageKey(block)));
+    if (!blocks.length) continue;
+    const anchor = normalizeMiningBlock(batch?.supportAnchor);
+    output.push({
+      wave: Math.max(1, Math.trunc(Number(batch?.wave) || output.length + 1)),
+      supportAnchor: anchor ? { ...anchor } : null,
+      blocks,
+    });
   }
   return output;
 }

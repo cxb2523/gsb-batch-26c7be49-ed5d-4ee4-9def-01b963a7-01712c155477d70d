@@ -8,6 +8,7 @@ export function createBulkMiningController({
   blockAirId = 0,
   isBlockProtected = () => false,
   submitBlocks = () => null,
+  planSubmission = null,
   onStatus = () => {},
   onChanged = () => {},
   translate = (_, fallback) => fallback,
@@ -100,15 +101,88 @@ export function createBulkMiningController({
       onStatus(text("main.bulkMining.incomplete", "Select two corners before confirming bulk mining."));
       return null;
     }
-    const selected = blocks.map((block) => ({ ...block }));
-    const pending = submitBlocks(selected, { authorization: "debug" });
-    if (!pending) return null;
+    const ordered = orderedSelection();
+    let submission = ordered;
+    let collapseBlocks = [];
+    let collapseBatches = [];
+    let rewardBlocks = [];
+    if (typeof planSubmission === "function") {
+      const plan = planSubmission(ordered.map((block) => ({ ...block })));
+      if (plan?.blockedReason) {
+        onStatus(blockedPlanStatus(plan));
+        resetAfterFailedConfirm();
+        return null;
+      }
+      if (plan?.blocks?.length) {
+        submission = plan.blocks;
+        collapseBlocks = Array.isArray(plan.collapseBlocks) ? plan.collapseBlocks : [];
+        collapseBatches = Array.isArray(plan.collapseBatches) ? plan.collapseBatches : [];
+        rewardBlocks = Array.isArray(plan.rewardBlocks) ? plan.rewardBlocks : [];
+      }
+    }
+    const pending = submitBlocks(submission.map((block) => ({ ...block })), {
+      authorization: "debug",
+      collapseBlocks: collapseBlocks.map((block) => ({ ...block })),
+      collapseBatches,
+      rewardBlocks: rewardBlocks.map((block) => ({ ...block })),
+    });
+    if (!pending) {
+      onStatus(text(
+        "main.bulkMining.rejected",
+        "The selected batch was rejected. Adjust the corners and confirm again.",
+      ));
+      resetAfterFailedConfirm();
+      return null;
+    }
     clear({ quiet: true });
     onStatus(text("main.bulkMining.submitting", "Submitting {count} blocks in chunk batches.", {
-      count: selected.length,
+      count: submission.length,
     }));
     onChanged(snapshot());
     return pending;
+  }
+
+  // The clicked corner always leads the merged submission so the chain plan
+  // can anchor the collapse batches on a stable primary block.
+  function orderedSelection() {
+    const anchorKey = anchor ? blockKey(anchor) : "";
+    const rest = [];
+    let anchorBlock = null;
+    for (const block of blocks) {
+      if (anchorKey && !anchorBlock && blockKey(block) === anchorKey) {
+        anchorBlock = block;
+        continue;
+      }
+      rest.push(block);
+    }
+    return anchorBlock ? [anchorBlock, ...rest] : [...blocks];
+  }
+
+  function blockedPlanStatus(plan) {
+    const limit = Math.max(0, Math.trunc(Number(plan?.blockedLimit) || 0));
+    if (plan?.blockedReason === "chunk-limit") {
+      return text(
+        "main.supportCollapse.chunkLimit",
+        `The unsupported structure crosses more than ${limit} chunks. Nothing was mined.`,
+      );
+    }
+    return text(
+      "main.supportCollapse.blockLimit",
+      `The unsupported structure exceeds the ${limit}-block atomic limit. Nothing was mined.`,
+    );
+  }
+
+  // A rejected confirm must never leave a stale submission behind. Keep both
+  // corners so the player can adjust the volume, rebuild the selection from
+  // the live world, and only then allow another confirm.
+  function resetAfterFailedConfirm() {
+    if (anchor && endpoint) {
+      phase = "ready";
+      rebuildSelection();
+    } else {
+      clear({ quiet: true });
+    }
+    onChanged(snapshot());
   }
 
   function cancel() {
@@ -259,6 +333,10 @@ export function createBulkMiningController({
   function text(key, fallback, params = {}) {
     return translate(key, fallback, params) || fallback;
   }
+}
+
+function blockKey(block) {
+  return `${Math.trunc(block.worldX)},${Math.trunc(block.worldY)},${Math.trunc(block.worldZ)}`;
 }
 
 function positiveModulo(value, divisor) {

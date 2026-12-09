@@ -31,27 +31,30 @@ export function createSupportCollapseMiningPlanner({
 } = {}) {
   const blockLimit = Math.max(1, Math.trunc(maxBlocks || SUPPORT_COLLAPSE_MAX_BLOCKS));
   const chunkLimit = Math.max(1, Math.trunc(maxChunks || SUPPORT_COLLAPSE_MAX_CHUNKS));
-  return function supportCollapsePlanForHit(hit) {
+  const plannerOptions = {
+    chunks,
+    blockDef,
+    isFluidBlock,
+    isMineableBlock,
+    supportProfile,
+    blockAirId,
+    minWorldY,
+    maxBlocks: blockLimit,
+    maxChunks: chunkLimit,
+  };
+
+  function supportCollapsePlanForHit(hit) {
     const primary = normalizeBlock(hit, chunks, blockDef);
     if (!primary || !isSupportCandidateBlock(primary.blockId, blockDef, isFluidBlock, isMineableBlock, blockAirId)) return null;
     if (isPlacedWorldBlock(chunks, primary.worldX, primary.worldY, primary.worldZ, blockAirId)) return null;
 
-    const collapse = collectSupportCollapseBlocks(primary, {
-      chunks,
-      blockDef,
-      isFluidBlock,
-      isMineableBlock,
-      supportProfile,
-      blockAirId,
-      minWorldY,
-      maxBlocks: blockLimit,
-      maxChunks: chunkLimit,
-    });
+    const collapse = collectSupportCollapseBlocks([primary], plannerOptions);
     if (collapse.blockedReason) {
       return {
         kind: "support-collapse-blocked",
         blocks: [primary],
         collapseBlocks: [],
+        collapseBatches: [],
         rewardBlocks: [],
         blockedReason: collapse.blockedReason,
         blockedLimit: collapse.blockedLimit,
@@ -63,19 +66,84 @@ export function createSupportCollapseMiningPlanner({
       kind: "support-collapse",
       blocks: [primary, ...collapse.blocks],
       collapseBlocks: collapse.blocks,
+      collapseBatches: collapse.batches,
       rewardBlocks: selectSupportCollapseRewardBlocks(collapse.blocks),
       requiredDamage: 3,
     };
-  };
+  }
+
+  // Plans one atomic submission for a whole bulk selection: every selected
+  // block is removed at once, and any block that loses support because of the
+  // combined removal collapses in the same plan. The first entry of the
+  // selection (the clicked block) stays first in the merged block list, and
+  // the collapsed blocks are grouped into adjacency waves behind it.
+  function supportCollapsePlanForSelection(selectedBlocks) {
+    const selection = [];
+    const seen = new Set();
+    for (const source of Array.isArray(selectedBlocks) ? selectedBlocks : []) {
+      const block = normalizeBlock(source, chunks, blockDef);
+      if (!block) continue;
+      const key = blockKey(block);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      selection.push(block);
+    }
+    if (!selection.length) return null;
+
+    const collapse = collectSupportCollapseBlocks(selection, plannerOptions);
+    if (collapse.blockedReason) {
+      return {
+        kind: "support-collapse-blocked",
+        blocks: selection,
+        selectionBlocks: selection,
+        collapseBlocks: [],
+        collapseBatches: [],
+        rewardBlocks: [],
+        blockedReason: collapse.blockedReason,
+        blockedLimit: collapse.blockedLimit,
+        requiredDamage: 3,
+      };
+    }
+    return {
+      kind: "support-collapse",
+      blocks: [...selection, ...collapse.blocks],
+      selectionBlocks: selection,
+      collapseBlocks: collapse.blocks,
+      collapseBatches: collapse.batches,
+      rewardBlocks: [...selection, ...selectSupportCollapseRewardBlocks(collapse.blocks)],
+      requiredDamage: 3,
+    };
+  }
+
+  supportCollapsePlanForHit.forSelection = supportCollapsePlanForSelection;
+  return supportCollapsePlanForHit;
 }
 
-function collectSupportCollapseBlocks(originBlock, options) {
-  const plannedRemoved = new Set([blockKey(originBlock)]);
+function collectSupportCollapseBlocks(originBlocks, options) {
+  const plannedRemoved = new Set();
   const collapsed = [];
-  const removedQueue = [originBlock];
-  const chunks = new Set([originBlock.chunkId]);
+  const removedQueue = [];
+  const chunks = new Set();
+  const waveByKey = new Map();
+  const anchorByKey = new Map();
+  for (const origin of Array.isArray(originBlocks) ? originBlocks : [originBlocks]) {
+    if (!origin) continue;
+    const key = blockKey(origin);
+    if (plannedRemoved.has(key)) continue;
+    plannedRemoved.add(key);
+    removedQueue.push(origin);
+    chunks.add(origin.chunkId);
+    waveByKey.set(key, 0);
+  }
+  if (plannedRemoved.size > options.maxBlocks) {
+    return { blocks: [], batches: [], blockedReason: "block-limit", blockedLimit: options.maxBlocks };
+  }
+  if (chunks.size > options.maxChunks) {
+    return { blocks: [], batches: [], blockedReason: "chunk-limit", blockedLimit: options.maxChunks };
+  }
   for (let cursor = 0; cursor < removedQueue.length; cursor += 1) {
     const removed = removedQueue[cursor];
+    const wave = (waveByKey.get(blockKey(removed)) ?? 0) + 1;
     for (const [dx, dy, dz] of FACE_OFFSETS) {
       const block = supportCollapseBlockAt(
         removed.worldX + dx,
@@ -88,18 +156,48 @@ function collectSupportCollapseBlocks(originBlock, options) {
       const key = blockKey(block);
       if (plannedRemoved.has(key) || isBlockSupported(block, plannedRemoved, options)) continue;
       if (plannedRemoved.size >= options.maxBlocks) {
-        return { blocks: [], blockedReason: "block-limit", blockedLimit: options.maxBlocks };
+        return { blocks: [], batches: [], blockedReason: "block-limit", blockedLimit: options.maxBlocks };
       }
       chunks.add(block.chunkId);
       if (chunks.size > options.maxChunks) {
-        return { blocks: [], blockedReason: "chunk-limit", blockedLimit: options.maxChunks };
+        return { blocks: [], batches: [], blockedReason: "chunk-limit", blockedLimit: options.maxChunks };
       }
       plannedRemoved.add(key);
+      waveByKey.set(key, wave);
+      anchorByKey.set(key, removed);
       collapsed.push(block);
       removedQueue.push(block);
     }
   }
-  return { blocks: collapsed, blockedReason: "", blockedLimit: 0 };
+  return {
+    blocks: collapsed,
+    batches: collapseAdjacencyBatches(collapsed, waveByKey, anchorByKey),
+    blockedReason: "",
+    blockedLimit: 0,
+  };
+}
+
+// Groups the collapsed blocks into breadth-first waves so that every batch is
+// face-adjacent to the blocks already committed by the earlier waves. Each
+// batch records the committed block that triggered it as its support anchor.
+function collapseAdjacencyBatches(collapsed, waveByKey, anchorByKey) {
+  const batches = [];
+  for (const block of collapsed) {
+    const key = blockKey(block);
+    const wave = Math.max(1, Math.trunc(waveByKey.get(key)) || 1);
+    let batch = batches[batches.length - 1];
+    if (!batch || batch.wave !== wave) {
+      const anchor = anchorByKey.get(key) ?? null;
+      batch = {
+        wave,
+        supportAnchor: anchor ? { ...anchor } : null,
+        blocks: [],
+      };
+      batches.push(batch);
+    }
+    batch.blocks.push(block);
+  }
+  return batches;
 }
 
 function supportCollapseBlockAt(worldX, worldY, worldZ, plannedRemoved, options) {
