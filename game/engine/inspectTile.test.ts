@@ -414,6 +414,8 @@ describe('inspectTile', () => {
     });
     const info = inspectTile(world, { x: 2, y: 2 });
     // capacity = 1 * 1 * 5 * DENSITY_CAPACITY_UNITS[1] (7) = 35.
+    // The fixture places no road, so the stored S frontage is inactive and no
+    // current face exists — the panel's frontage readout matches the gate.
     expect(info!.building).toEqual({
       type: 'residential',
       level: 5,
@@ -423,8 +425,12 @@ describe('inspectTile', () => {
       capacity: 35,
       lotWidth: 1,
       maxDensity: 1,
+      frontage: 'S',
+      frontageActive: false,
+      currentFrontage: null,
     });
     expect(info!.structure).toBeNull();
+    expect(info!.zoneCue).toBeNull(); // occupied tile — the cue applies to empty zones only
   });
 
   it('reports capacity 200, lotWidth 2, maxDensity 2 for a built-out 2x2 lot at density tier 2', () => {

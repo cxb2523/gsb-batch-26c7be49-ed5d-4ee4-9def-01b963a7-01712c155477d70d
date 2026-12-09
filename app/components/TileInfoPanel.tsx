@@ -74,6 +74,13 @@ const DENSITY_LABELS: Record<0 | 1 | 2, string> = {
   2: 'High',
 };
 
+const FRONTAGE_LABELS: Record<string, string> = {
+  N: 'North',
+  S: 'South',
+  E: 'East',
+  W: 'West',
+};
+
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div style={{ display: 'flex', justifyContent: 'space-between', gap: '16px' }}>
@@ -171,6 +178,17 @@ export function TileInfoPanel({
             {info.watered ? 'Watered' : 'No Water'}
           </span>
         </Row>
+        {/* Empty-zone cue from the same coverage classifier as the on-map
+            road/bolt glyphs: road first (it also blocks power), then power.
+            No row when the classifier sees no road/power blocker (a powered
+            frontage seed will spawn; terrain/demand-only waits stay unbadged). */}
+        {isZone && !info.building && info.zoneCue && (
+          <Row label="Growth Cue">
+            <span style={{ color: '#ff6b6b' }}>
+              {info.zoneCue === 'road' ? 'Missing road frontage' : 'Missing power'}
+            </span>
+          </Row>
+        )}
         <Row label="Police">
           <span style={{ color: info.isServiceSource || info.serviceCovered ? '#4caf50' : '#ff6b6b' }}>
             {info.isServiceSource ? 'Police Station' : `${Math.round(info.coverage * 100)}%`}
@@ -210,6 +228,27 @@ export function TileInfoPanel({
           <>
             <div style={{ marginTop: '6px', opacity: 0.7 }}>Building</div>
             <Row label="Kind">{BUILDING_TYPE_LABELS[info.building.type]}</Row>
+            {/* The frontage verdict is the exact growth/merge gate: the stored
+                face is the lot's stable identity. If that road was removed and a
+                road now touches another face, growth stays frozen until the
+                original face is reconnected — say so instead of implying the
+                new side road is enough. */}
+            <Row label="Frontage">
+              {info.building.frontageActive ? (
+                <span style={{ color: '#4caf50' }}>
+                  {FRONTAGE_LABELS[info.building.frontage]} · linked
+                </span>
+              ) : info.building.currentFrontage ? (
+                <span style={{ color: '#ff6b6b' }}>
+                  {FRONTAGE_LABELS[info.building.frontage]} lost · road on{' '}
+                  {FRONTAGE_LABELS[info.building.currentFrontage]}
+                </span>
+              ) : (
+                <span style={{ color: '#ff6b6b' }}>
+                  {FRONTAGE_LABELS[info.building.frontage]} · no road
+                </span>
+              )}
+            </Row>
             <Row label="Level">{info.building.level}</Row>
             {/* Current tier AND the lot's ceiling, always — the ceiling is most actionable
                 BELOW it (a freshly merged 2-wide lot inherits Medium but can reach High).

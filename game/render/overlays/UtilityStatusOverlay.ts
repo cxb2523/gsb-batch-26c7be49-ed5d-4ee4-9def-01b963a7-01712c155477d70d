@@ -1,8 +1,10 @@
 /**
  * Render-only shared utility-status overlay. Reads world.getPowerMap() + world.getWaterMap() +
  * world.getMap().getBuildings(); never mutates core. Draws AT MOST ONE badge per building,
- * glyph-switched by the missing utility with priority POWER > WATER (bolt = no power; drop =
- * powered but no water). One badge avoids the two-stacked-icon collision at cubeTopY - 6.
+ * glyph-switched by the blocking condition with priority ROAD > POWER > WATER (road bar = the
+ * stored frontage face lost its road and the growth/merge gates skip the building; bolt = road
+ * frontage holds but no power; drop = powered but no water). One badge avoids the
+ * two-stacked-icon collision at cubeTopY - 6.
  * Recompute is owned by World.tick, CommandDispatcher.applyCommands, and the bulk-rebuild
  * drains (save/reset/regenerate).
  *
@@ -38,7 +40,7 @@ import { isBuildingVisible, iterateVisibleTiles } from '../viewportCulling';
 import type { VisualRegistry } from '../visuals/visualRegistry';
 import { tileToScreenWithHeight, ISO_CONFIG } from '../IsoTransform';
 import { isZoneType } from '@/game/core/Tile';
-import { classifyEmptyZoneSpawnBlock } from '@/game/core/zoneGrowth';
+import { classifyEmptyZoneSpawnBlock, hasFrontageRoadAccess } from '@/game/core/zoneGrowth';
 import type { Building } from '@/game/core/Building';
 import type { BuildingVisualInput } from '../visuals/TileVisual';
 
@@ -171,7 +173,13 @@ export class UtilityStatusOverlay {
       }
 
       let kind: GlyphKind | null = null;
-      if (!isBuildingPowered(building, pw)) {
+      if (!hasFrontageRoadAccess(building, world)) {
+        // The stored frontage face no longer touches a road: World.tick's
+        // growth/merge gates skip this building before every utility gate, so
+        // the road cue wins over power/water badges and tells the player why
+        // growth is frozen (restore a road on the building's stored face).
+        kind = 'road';
+      } else if (!isBuildingPowered(building, pw)) {
         // Priority: missing power wins regardless of water status.
         kind = 'bolt';
       } else if (!isBuildingWatered(building, wm)) {

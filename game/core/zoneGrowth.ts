@@ -335,6 +335,45 @@ export function hasFrontageRoadAccess(building: Building, world: World): boolean
 }
 
 /**
+ * The current-road-network frontage verdict for one building, shared by the
+ * growth/merge gates, the SELECT inspector and the status overlay so the
+ * player-visible frontage state can never disagree with the simulation.
+ *
+ * `frontage` is the building's STABLE lot identity — chosen at spawn and carried
+ * through merges (mergePolicy pins both inputs to the same direction and the
+ * merged shape inherits it). Growth and merge gate on `frontageActive`, which is
+ * exactly {@link hasFrontageRoadAccess}: the stored face still touches a road.
+ *
+ * `anyRoadAccess` / `currentFrontage` describe the whole perimeter for DISPLAY
+ * ONLY. A road that was removed and rebuilt on a DIFFERENT face does not silently
+ * rebind the lot: the structureRect is pinned to the stored frontage edge and the
+ * merge geometry/density caps are orientation-keyed, so a rerouted building stays
+ * frozen until a road reconnects its original face (the A1 recovery path). The
+ * canonical face tie-break is the same S > E > W > N order `pickFrontage` uses at
+ * spawn, so the displayed "road on X" never disagrees with the spawn picker.
+ */
+export interface BuildingFrontageStatus {
+  readonly frontage: Frontage;
+  /** The stored frontage face currently touches at least one ROAD tile. */
+  readonly frontageActive: boolean;
+  /** At least one perimeter face (stored or otherwise) touches a road. */
+  readonly anyRoadAccess: boolean;
+  /** The perimeter face with the most road cells (canonical tie-break), or null. */
+  readonly currentFrontage: Frontage | null;
+}
+
+export function getBuildingFrontageStatus(building: Building, world: World): BuildingFrontageStatus {
+  const lot = lotBboxOf(building.footprint);
+  const currentFrontage = pickFrontage(lot, world);
+  return {
+    frontage: building.frontage,
+    frontageActive: countRoadsOnFace(lot, building.frontage, world) > 0,
+    anyRoadAccess: currentFrontage !== null,
+    currentFrontage,
+  };
+}
+
+/**
  * Convenience wrapper: returns true iff the building's footprint has at least
  * one road-adjacent perimeter cell. Assumes a canonical footprint (Task 4 invariant).
  */

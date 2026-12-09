@@ -17,7 +17,7 @@
 import type { World } from '../core/World';
 import type { GameMap } from '../core/Map';
 import type { TileCoord } from '../types/coordinates';
-import type { TileType } from '../core/Tile';
+import { TileType, isZoneType } from '../core/Tile';
 import type { Building, BuildingType } from '../core/Building';
 import type { Structure, StructureType } from '../core/StructureMap';
 import { isBuildingPowered, isStructurePowered, type PowerMap } from '../core/PowerMap';
@@ -25,7 +25,13 @@ import { isBuildingWatered, isStructureWatered, type WaterMap } from '../core/Wa
 import { SERVICE_COVERAGE_THRESHOLD_RAW } from '../core/ServiceCoverageMap';
 import { buildingCapacity } from '../core/buildingCapacity';
 import { lotBboxOf } from '../core/buildingFootprint';
-import { lotWidthAlongFrontage, maxDensityForLot } from '../core/zoneGrowth';
+import type { Frontage } from '../core/buildingFootprint';
+import {
+  lotWidthAlongFrontage,
+  maxDensityForLot,
+  getBuildingFrontageStatus,
+  classifyEmptyZoneSpawnBlock,
+} from '../core/zoneGrowth';
 
 export interface TileBuildingInfo {
   readonly type: BuildingType;
@@ -39,7 +45,21 @@ export interface TileBuildingInfo {
   readonly lotWidth: number;
   /** Highest density tier this lot's width allows (1 unmerged, 2 once assembled >=2 wide). */
   readonly maxDensity: 1 | 2;
+  /** The building's stable stored frontage direction (its lot identity, carried through merges). */
+  readonly frontage: Frontage;
+  /** True iff the STORED frontage face currently touches a road — the exact growth/merge gate. */
+  readonly frontageActive: boolean;
+  /** Canonical current best road face on the whole perimeter (display only; may differ after a reroute). */
+  readonly currentFrontage: Frontage | null;
 }
+
+/**
+ * Why an EMPTY zone tile is not spawning, using the same coverage classifier as
+ * the UtilityStatusOverlay road/bolt glyphs. `null` means no road/power block is
+ * fixable by those utilities (a powered covering seed will spawn, or only
+ * terrain/demand blocks it) → the panel shows no growth-cue row.
+ */
+export type ZoneSpawnCue = 'road' | 'power' | null;
 
 /**
  * One-shot readout for the SELECT-tool panel.
@@ -92,6 +112,12 @@ export interface TileInfo {
   readonly building: TileBuildingInfo | null;
   /** Player-placed structure (e.g. power plant) occupying this tile, if any. */
   readonly structure: { readonly type: StructureType } | null;
+  /**
+   * Empty-zone spawn blocker cue from the SAME classifier the overlay glyphs use.
+   * Always null for occupied/non-zone tiles and for tiles with no road/power
+   * blocker. Lets the SELECT panel agree with the on-map road/bolt hints.
+   */
+  readonly zoneCue: ZoneSpawnCue;
 }
 
 /**
@@ -121,9 +147,12 @@ function structureWatered(structure: Structure, water: WaterMap, map: GameMap): 
  * (lotBboxOf(building.footprint)) is shared by two fields (lotWidth,
  * maxDensity) but only exists inside the nullable `building` branch — a
  * helper avoids an IIFE or a hoisted `const lot` plus a non-null assertion.
+ * The frontage fields come from the shared current-network status helper so
+ * the panel reports exactly the verdict the growth/merge gates evaluate.
  */
-function buildingInfo(building: Building): TileBuildingInfo {
+function buildingInfo(building: Building, world: World): TileBuildingInfo {
   const lot = lotBboxOf(building.footprint);
+  const frontageStatus = getBuildingFrontageStatus(building, world);
   return {
     type: building.type,
     level: building.level,
@@ -133,6 +162,9 @@ function buildingInfo(building: Building): TileBuildingInfo {
     capacity: buildingCapacity(building),
     lotWidth: lotWidthAlongFrontage(lot, building.frontage),
     maxDensity: maxDensityForLot(lot, building.frontage),
+    frontage: frontageStatus.frontage,
+    frontageActive: frontageStatus.frontageActive,
+    currentFrontage: frontageStatus.currentFrontage,
   };
 }
 
@@ -222,6 +254,13 @@ export function inspectTile(world: World, coord: TileCoord): TileInfo | null {
   const schoolCoverage = schoolRaw / 255;
   const schoolServiceCovered = isSchoolSource ? false : schoolRaw >= SERVICE_COVERAGE_THRESHOLD_RAW;
 
+  // Empty-zone cue from the SAME classifier the on-map overlay glyphs use, so
+  // the SELECT panel and the floating road/bolt hints can never disagree.
+  const zoneCue: ZoneSpawnCue =
+    building === null && isZoneType(tile.type)
+      ? classifyEmptyZoneSpawnBlock(coord, world, (px, py) => power.isPowered(px, py))
+      : null;
+
   return {
     x: coord.x,
     y: coord.y,
@@ -243,7 +282,8 @@ export function inspectTile(world: World, coord: TileCoord): TileInfo | null {
     isSchoolSource,
     landValue: world.getLandValue().getValue(gradedCoord.x, gradedCoord.y),
     congestionPenalty: world.getLandValue().getCongestionPenalty(gradedCoord.x, gradedCoord.y),
-    building: building ? buildingInfo(building) : null,
+    building: building ? buildingInfo(building, world) : null,
     structure: structure ? { type: structure.type } : null,
+    zoneCue,
   };
 }
