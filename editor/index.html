@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>Vivarium 元胞自动机编辑器</title>
+  </head>
+  <body>
+    <header>
+      <h1>元胞自动机编辑器</h1>
+      <div class="badges">
+        <span id="commit-badge" class="badge">尚未提交</span>
+        <span id="dirty-badge" class="badge badge-warn hidden">有未提交的更改</span>
+        <span id="gen-badge" class="badge">第 0 代</span>
+      </div>
+    </header>
+    <main>
+      <aside id="sidebar">
+        <section>
+          <h2>邻域</h2>
+          <div class="row">
+            <select id="neighborhood">
+              <option value="square">方形（8 邻居）</option>
+              <option value="cross">十字（上下左右）</option>
+            </select>
+            <label class="inline">
+              <input type="checkbox" id="wrapping" />
+              边界环绕
+            </label>
+          </div>
+          <p id="migration-report" class="note hidden"></p>
+        </section>
+
+        <section>
+          <h2>元素</h2>
+          <div id="element-list" class="list"></div>
+          <div class="row">
+            <input id="new-element-name" type="text" placeholder="名称" />
+            <input id="new-element-color" type="color" value="#34d399" />
+            <button id="add-element" type="button">添加</button>
+          </div>
+        </section>
+
+        <section>
+          <h2>类别</h2>
+          <div id="kind-list" class="list"></div>
+          <div class="row">
+            <input id="new-kind-name" type="text" placeholder="名称" />
+            <button id="add-kind" type="button">添加</button>
+          </div>
+        </section>
+
+        <section>
+          <h2>规则 <span id="rules-revision" class="note"></span></h2>
+          <p class="note">元素自身的规则优先于类别规则；同一元素上先定义的规则先生效。</p>
+          <div id="rule-list" class="list"></div>
+          <div class="row">
+            <select id="new-rule-from"></select>
+            <button id="add-rule" type="button">添加规则</button>
+          </div>
+        </section>
+      </aside>
+
+      <section id="stage">
+        <div class="canvas-wrap">
+          <canvas id="canvas" width="144" height="144"></canvas>
+        </div>
+        <div class="controls">
+          <button id="commit" type="button" class="primary">提交演化</button>
+          <button id="step" type="button" disabled>单步</button>
+          <button id="run" type="button" disabled>运行</button>
+          <button id="reset" type="button" disabled>重置画布</button>
+        </div>
+        <div class="controls">
+          <label class="inline">
+            宽
+            <input id="grid-width" type="number" value="144" min="1" max="512" />
+          </label>
+          <label class="inline">
+            高
+            <input id="grid-height" type="number" value="144" min="1" max="512" />
+          </label>
+          <span class="note">宽高在重置画布时生效；在画布上点击/拖动可用选中元素绘制。</span>
+        </div>
+        <p id="commit-info" class="note"></p>
+        <p id="error" class="error"></p>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

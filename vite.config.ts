@@ -51,6 +51,13 @@ export default defineConfig({
       {
         extends: true,
         test: {
+          name: "editor",
+          include: ["editor/**/*.test.ts"],
+        },
+      },
+      {
+        extends: true,
+        test: {
           name: "browser",
           include: ["lib/**/*.browser.test.ts"],
           browser: {
