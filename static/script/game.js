@@ -75,6 +75,7 @@ function Game(id,params){
             frames:1,				//速度等级,内部计算器times多少帧变化一次
             times:0,				//刷新画布计数(用于循环动画状态判断)
             timeout:0,				//倒计时(用于过程动画状态判断)
+            eaten:false,			//是否已被吃掉(用于受惊状态下防止重复计分)
             control:{},				//控制缓存,到达定位点时处理
             update:function(){}, 	//更新参数信息
             draw:function(){}		//绘制
@@ -118,6 +119,9 @@ function Game(id,params){
             draw:function(){},		//绘制地图
         };
         Object.assign(this,this._settings,this._params);
+        //保存一份独立的初始地图快照,避免与外部传入的config数组共享引用,
+        //保证重置/跨关时地图(含豆子)能完整还原
+        this._sourceData = JSON.parse(JSON.stringify(this._params.data||[]));
     };
     //获取地图上某点的值
     Map.prototype.get = function(x,y){
@@ -158,6 +162,11 @@ function Game(id,params){
             type:'path'
         };
         var options = Object.assign({},defaults,params);
+        //越界(隧道穿越过程中)的起终点无法寻址,直接返回空路径,等待坐标回正后再计算
+        if(!options.map[options.start.y]||typeof options.map[options.start.y][options.start.x]=='undefined'
+            ||!options.map[options.end.y]||typeof options.map[options.end.y][options.end.x]=='undefined'){
+            return [];
+        }
         if(options.map[options.start.y][options.start.x]||options.map[options.end.y][options.end.x]){ //当起点或终点设置在墙上
             return [];
         }
@@ -264,7 +273,8 @@ function Game(id,params){
     Stage.prototype.resetItems = function(){
         this.status = 1;
         this.items.forEach(function(item,index){
-            Object.assign(item,item._settings,item._params);
+            Object.assign(item,item._settings,item._params);	//恢复初始参数(含状态/倒计时/路径/已吃标记)
+            item.path = [];										//清空寻路结果,避免残留路径
             if(item.location){
                 Object.assign(item,item.location.coord2position(item.coord.x,item.coord.y));
             }
@@ -279,8 +289,8 @@ function Game(id,params){
     //添加地图
     Stage.prototype.createMap = function(options){
         var map = new Map(options);
-        //动态属性
-        map.data = JSON.parse(JSON.stringify(map._params.data));
+        //动态属性:从独立快照深拷贝,与外部config彻底解耦
+        map.data = JSON.parse(JSON.stringify(map._sourceData));
         map.y_length = map.data.length;
         map.x_length = map.data[0].length;
         map.imageData = null;
@@ -295,7 +305,7 @@ function Game(id,params){
         this.status = 1;
         this.maps.forEach(function(map){
             Object.assign(map,map._settings,map._params);
-            map.data = JSON.parse(JSON.stringify(map._params.data));
+            map.data = JSON.parse(JSON.stringify(map._sourceData));	//从初始快照完整还原
             map.y_length = map.data.length;
             map.x_length = map.data[0].length;
             map.imageData = null;
@@ -338,7 +348,7 @@ function Game(id,params){
             _context.fillRect(0,0,_.width,_.height);
             f++;
             if(stage.timeout){
-                stage.timeout--;
+                stage.timeout--;	//场景倒计时(如死亡停顿)在任何非暂停状态下都要推进;对象更新仍由stage.status==1把关冻结
             }
             if(stage.update()!=false){		            //update返回false,则不绘制
                 stage.maps.forEach(function(map){
@@ -400,11 +410,15 @@ function Game(id,params){
     };
     //指定布景
     this.setStage = function(index){
-        _stages[_index].status = 0;
+        if(_stages[_index]){
+            _stages[_index].status = 0;
+        }
         _index = index;
-        _stages[_index].status = 1;
-        _stages[_index].reset(); //重置
-        return _stages[_index];
+        var stage = _stages[_index];
+        stage.timeout = 0;		//清掉上一场景遗留的过程动画倒计时
+        stage.status = 1;		//进入新场景前先恢复正常状态
+        stage.reset(); //重置
+        return stage;
     };
     //下个布景
     this.nextStage = function(){

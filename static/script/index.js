@@ -625,14 +625,17 @@
 							if(map&&!map.get(item.coord.x,item.coord.y)&&!map.get(player.coord.x,player.coord.y)){
 								var dx = item.x-player.x;
 								var dy = item.y-player.y;
-								if(dx*dx+dy*dy<750&&item.status!=4){		//物体检测
-									if(item.status==3){
-										item.status = 4;
-										_SCORE += 10;
-									}else{
+								if(dx*dx+dy*dy<750&&item.status!=4){		//物体检测(返巢中的幽灵不可见,不参与碰撞)
+									if(item.status==3){					//受惊状态:被玩家吃掉
+										if(!item.eaten){				//同一次受惊期间只计分一次
+											item.eaten = true;
+											item.status = 4;			//进入返巢状态
+											_SCORE += 10;
+										}
+									}else if(item.status==1&&!stage.invulnerable){	//正常追击状态:玩家死亡(invulnerable为调试/测试用免死开关,正常游玩恒为假)
 										dieSound.currentTime = 0;
 										dieSound.play().catch(()=>{});
-										stage.status = 3;
+										stage.status = 3;				//死亡停顿,期间所有角色冻结(引擎不再执行update)
 										stage.timeout = 30;
 									}
 								}
@@ -641,11 +644,11 @@
 						if(JSON.stringify(beans.data).indexOf(0)<0){	//当没有物品的时候，进入下一关
 							game.nextStage();
 						}
-					}else if(stage.status==3){		//场景临时状态
+					}else if(stage.status==3){		//场景临时状态(死亡停顿)
 						if(!stage.timeout){
 							_LIFE--;
 							if(_LIFE){
-								stage.resetItems();
+								stage.resetItems();	//复活:玩家与所有幽灵回到关卡初始位置与初始状态
 							}else{
 								var stages = game.getStages();
 								game.setStage(stages.length-1);
@@ -843,16 +846,19 @@
 					timeout:Math.floor(Math.random()*120),
 					update:function(){
 						var new_map;
+						//受惊倒计时结束,恢复追击
 						if(this.status==3&&!this.timeout){
 							this.status = 1;
 						}
+						//受惊/返巢状态下半速移动,追击状态全速
+						var currentSpeed = (this.status==3||this.status==4)?this.speed*0.5:this.speed;
 						if(!this.coord.offset){			//到达坐标中心时计算
 							if(this.status==1){
 								if(!this.timeout){		//定时器
 									new_map = JSON.parse(JSON.stringify(map.data).replace(/2/g,0));
 									var id = this._id;
 									items.forEach(function(item){
-										if(item._id!=id&&item.status==1){	//NPC将其它所有还处于正常状态的NPC当成一堵墙
+										if(item._id!=id&&item.status==1&&new_map[item.coord.y]&&typeof new_map[item.coord.y][item.coord.x]!='undefined'){	//NPC将其它正常NPC当成墙(忽略越界坐标)
 											new_map[item.coord.y][item.coord.x]=1;
 										}
 									});
@@ -866,23 +872,26 @@
 									}
 								}
 							}else if(this.status==3){
+								//受惊:以自身为起点、玩家为目标做反向寻路,从相邻可走格中远离玩家
 								new_map = JSON.parse(JSON.stringify(map.data).replace(/2/g,0));
 								var id = this._id;
 								items.forEach(function(item){
-									if(item._id!=id){
+									//返巢中的幽灵不参与阻挡;越界(隧道穿越)坐标也不可写入地图
+									if(item._id!=id&&item.status!=4&&new_map[item.coord.y]&&typeof new_map[item.coord.y][item.coord.x]!='undefined'){
 										new_map[item.coord.y][item.coord.x]=1;
 									}
 								});
 								this.path = map.finder({
 									map:new_map,
-									start:player.coord,
-									end:this.coord,
+									start:this.coord,
+									end:player.coord,
 									type:'next'
 								});
 								if(this.path.length){
 									this.vector = this.path[Math.floor(Math.random()*this.path.length)];
 								}
 							}else if(this.status==4){
+								//被吃掉:沿最短路径返回巢穴
 								new_map = JSON.parse(JSON.stringify(map.data).replace(/2/g,0));
 								this.path = map.finder({
 									map:new_map,
@@ -892,7 +901,11 @@
 								if(this.path.length){
 									this.vector = this.path[0];
 								}else{
+									//已回到巢穴:恢复初始追击状态,清掉本次受惊的所有残留
 									this.status = 1;
+									this.eaten = false;
+									this.timeout = 0;
+									this.vector = {x:this._params.coord.x,y:this._params.coord.y};
 								}
 							}
 							//是否转变方向
@@ -914,8 +927,8 @@
 								this.orientation = 3;
 							}
 						}
-						this.x += this.speed*_COS[this.orientation];
-						this.y += this.speed*_SIN[this.orientation];
+						this.x += currentSpeed*_COS[this.orientation];
+						this.y += currentSpeed*_SIN[this.orientation];
 					},
 					draw:function(context){
 						var isSick = false;
@@ -1003,7 +1016,8 @@
 
 							if(config['goods'][this.coord.x+','+this.coord.y]){	//吃到能量豆
 								items.forEach(function(item){
-									if(item.status==1||item.status==3){	//如果NPC为正常状态，则置为临时状态
+									item.eaten = false;				//新一轮受惊,重置已吃标记
+									if(item.status==1){			//仅追击状态的幽灵进入受惊;返巢中的保持返巢
 										item.timeout = 450;
 										item.status = 3;
 									}
@@ -1038,7 +1052,10 @@
 				switch(e.keyCode){
 					case 13: //回车
 					case 32: //空格
-						this.status = this.status==2?1:2;
+						//死亡停顿(status=3)等临时状态下禁止暂停,避免打断复活/过关流程
+						if(this.status==1||this.status==2){
+							this.status = this.status==2?1:2;
+						}
 						break;
 					case 39: //右
 						player.control = {orientation:0};
