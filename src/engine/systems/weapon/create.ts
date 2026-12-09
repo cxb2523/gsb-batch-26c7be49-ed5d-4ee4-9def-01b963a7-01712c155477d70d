@@ -619,8 +619,14 @@ export async function createWeapon(raw: GameContext) {
     cancelBlend = null;
     // Allow resuming a staged `'mag_in'` chamber-rack even if ammo is now full!
     const needsChamberOnly = active.checkpoint === 'mag_in' && weaponState.boltLocked;
+    // A tube gun can owe its empty-start chamber pump after a hard interruption (switch / melee)
+    // that seated shells but was cancelled before the pump phase. `boltLocked` is the persistent
+    // obligation; the reload must run that pump exactly once even when the tube is already full.
+    const tubePumpOwed =
+      active.def.reloadStyle === 'tube' && weaponState.boltLocked && weapon.ammo > 0;
     if (
       !needsChamberOnly &&
+      !tubePumpOwed &&
       !canStartReload({
         reloading: false,
         ammo: weapon.ammo,
@@ -632,7 +638,10 @@ export async function createWeapon(raw: GameContext) {
     }
 
     if (active.def.reloadStyle === 'tube') {
-      weaponState.tubeReload = createTubeReload(weapon.ammo <= 0);
+      // `wasEmpty` also covers the owed-pump resume: a dry spell that was interrupted after
+      // shells seated still has to complete its one chamber pump (the state clears the obligation
+      // when the pump cue fires, and fireShot reconciles it when a shot cycles the action first).
+      weaponState.tubeReload = createTubeReload(weapon.ammo <= 0 || weaponState.boltLocked);
       weaponState.autoReload = -1;
       ctx.events.emit(GameEvents.WeaponReload, {
         phase: 'start',
@@ -797,6 +806,13 @@ export async function createWeapon(raw: GameContext) {
         active.boltLocked = true;
       }
       active.roundMesh.visible = false;
+    } else if (active.def.reloadStyle === 'tube' && weaponState.boltLocked) {
+      // A tube gun whose dry reload was hard-interrupted after seating shells still had the
+      // bolt locked back. Firing a seated round runs the normal post-shot pump cycle below
+      // (a round remains, so `pumpT` starts), which charges the action: the owed reload pump is
+      // no longer outstanding and a later reload must not pump a second time for the same dry spell.
+      weaponState.boltLocked = false;
+      active.boltLocked = false;
     }
     syncSlotSummaries();
   };
@@ -1087,11 +1103,15 @@ export async function createWeapon(raw: GameContext) {
         active.ammo = weapon.ammo;
         active.reserve = weapon.reserve;
         active.magGroup.visible = true;
-        if (!reload.empty) {
+        if (plan.cues.bolt === undefined) {
+          // The seat is the last mechanical beat this plan authors (tactical swaps and the
+          // bolt-action's shared plan have no final rack): the reload is checkpoint-complete even
+          // when the start was flagged empty (e.g. the KR-338 cycles its bolt after every shot).
           weaponState.boltLocked = false;
           active.boltLocked = false;
           active.checkpoint = 'none';
         } else {
+          // Empty chamber: the fresh mag is seated but the bolt/slide release still owes its cue.
           active.checkpoint = 'mag_in';
         }
         syncSlotSummaries();

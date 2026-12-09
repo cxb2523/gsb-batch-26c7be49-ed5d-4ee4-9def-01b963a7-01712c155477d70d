@@ -7,10 +7,18 @@
  * - Tube-fed shotguns iterate shell-by-shell (`enter → shell → pump? → exit`) and cleanly exit
  *   after the active shell seats if the player fires or aims down sights.
  */
-import type { ReloadPlan } from './reload-anim';
+import type { MagState, ReloadPlan } from './reload-anim';
 
 /** Persistent reload progress for box-mag / pistol firearms. */
 export type ReloadCheckpoint = 'none' | 'mag_out' | 'mag_in';
+
+/** First timestamp at which the magazine ownership track enters `state`. */
+function firstMagStateAt(plan: ReloadPlan, state: MagState): number | undefined {
+  for (const [t, s] of plan.mag) {
+    if (s === state) return t;
+  }
+  return undefined;
+}
 
 /** Compute which checkpoint has been reached at time `t` during a box/pistol reload. */
 export function checkpointForTime(
@@ -26,7 +34,11 @@ export function checkpointForTime(
     return 'none';
   }
   if (t >= plan.cues.magin) {
-    return empty ? 'mag_in' : 'none';
+    // A seated fresh magazine only leaves a pending checkpoint when the plan still authors a
+    // final chamber rack / slide release after `magin`. Plans without a bolt cue (tactical
+    // reloads and bolt-action rifles whose empty plan shares the tactical choreography) finish
+    // their mechanical work at the seat, so the checkpoint is already `'none'`.
+    return empty && plan.cues.bolt !== undefined ? 'mag_in' : 'none';
   }
   if (t >= plan.cues.magout) {
     return 'mag_out';
@@ -44,8 +56,11 @@ export interface StagedResume {
 /**
  * Resolve where a box/pistol reload should resume given a saved checkpoint.
  * - `'none'`: start from 0.
- * - `'mag_out'`: magazine is already out; resume from pouch fetch (`plan.fresh - 0.04`).
- * - `'mag_in'`: fresh magazine is already seated on an empty chamber; resume right before bolt/slide rack.
+ * - `'mag_out'`: magazine is already out; resume at the pouch seam (`plan.fresh - 0.04`), but
+ *   never before the magazine is actually carried in the support hand, so a drop-style plan does
+ *   not replay the free-falling old magazine the player already watched.
+ * - `'mag_in'`: fresh magazine is already seated on an empty chamber; resume right before the
+ *   bolt/slide rack so the final rack plays and its cue fires exactly once.
  */
 export function resolveStagedResume(
   plan: ReloadPlan,
@@ -57,7 +72,11 @@ export function resolveStagedResume(
   }
   const prefired: Record<string, number> = { magout: 1 };
   if (checkpoint === 'mag_out') {
-    const startTime = Math.max(0, plan.fresh - 0.04);
+    const handAt = firstMagStateAt(plan, 'hand') ?? 0;
+    // The pouch seam overlap, but no earlier than the hand-grab beat and never at/after the
+    // seat cue (that boundary belongs to the `'mag_in'` checkpoint and its ammo settlement).
+    const anchor = Math.max(0, plan.fresh - 0.04, handAt);
+    const startTime = Math.min(anchor, Math.max(0, plan.cues.magin - 1e-4));
     for (const cue of plan.camCues) {
       if (cue.t < startTime) prefired[`cam_${cue.id}`] = 1;
     }
@@ -67,14 +86,20 @@ export function resolveStagedResume(
   prefired['fresh'] = 1;
   prefired['magin'] = 1;
   prefired['tap'] = 1;
-  const rackStart =
+  let rackStart =
     empty && plan.rack
       ? Math.max(plan.cues.tap + 0.04, plan.rack.grab - 0.14)
       : Math.max(plan.cues.tap + 0.02, plan.T - 0.25);
+  // Safety guarantee: the resumed segment must begin early enough for the authored bolt /
+  // slide-release cue to occur (and fire once) instead of starting past it on a short tail.
+  if (plan.cues.bolt !== undefined) {
+    rackStart = Math.min(rackStart, plan.cues.bolt - 0.05);
+  }
+  rackStart = Math.max(0, Math.min(rackStart, plan.T));
   for (const cue of plan.camCues) {
     if (cue.t < rackStart) prefired[`cam_${cue.id}`] = 1;
   }
-  return { startTime: Math.min(rackStart, plan.T), prefired };
+  return { startTime: rackStart, prefired };
 }
 
 /** Phase of an iterative shell-by-shell tube shotgun reload. */
