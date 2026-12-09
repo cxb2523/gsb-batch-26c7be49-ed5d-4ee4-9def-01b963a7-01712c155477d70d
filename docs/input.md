@@ -139,7 +139,16 @@ Without `mapping: 'standard'`, the gamepad is invisible to the game even though 
 
 ### 4-Player Support
 
-`wc_pads[0]` through `wc_pads[3]` support up to 4 controllers. The host maps physical controllers to pad slots in connection order. `connected` field indicates which slots are active.
+`wc_pads[0]` through `wc_pads[3]` support up to 4 controllers. Each controller
+takes the first free slot when it connects and **keeps it until it is unplugged**;
+a controller that connects later fills a free slot and never moves the players
+already seated. When one goes away, that slot's buttons, sticks and triggers
+read zero on the next frame (it is not left holding its last press), and the
+other slots are unchanged. `connected` says which slots have a controller.
+
+The keyboard and any USB foot pedals a host supports are OR'ed into pad 0
+(player 1), whether or not a controller is attached. Pad 0 is reported
+connected for that reason.
 
 ## Pointer Input (Opt-In, ABI v3)
 

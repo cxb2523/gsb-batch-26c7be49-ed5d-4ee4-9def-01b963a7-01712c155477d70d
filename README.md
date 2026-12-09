@@ -142,7 +142,9 @@ queue, game controllers) and [`webgl-node`](https://github.com/monteslu/webgl-no
 (WebGL2-over-native GLES for GL carts, auto-detected from the wasm imports) — with
 audio-paced frame stepping so sound never
 stutters. Keys: arrows/WASD d-pad, `x`/`z` = A/B, Enter = Start, Tab = Select,
-Esc/`q` quits; the first plugged-in controller maps automatically. No display?
+Esc/`q` quits; up to four controllers attach, each to its own pad and kept there
+until unplugged (players 1-4, in connection order, with the keyboard and a USB
+foot pedal OR'ed into pad 1). No display?
 It falls back to the terminal player, and headless mode is scriptable: same
 seed → byte-identical PNG, so a shell loop is a regression test. Hosts that
 embed `CartHost` (harnesses like [romdevtools](https://www.npmjs.com/package/romdevtools))

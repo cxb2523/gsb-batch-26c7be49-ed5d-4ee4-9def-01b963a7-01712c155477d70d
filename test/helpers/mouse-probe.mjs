@@ -56,8 +56,8 @@ globalThis.__WASMCART_TEST_SDL__ = {
   mouse: { BUTTON: { LEFT: 1, MIDDLE: 2, RIGHT: 3 } },
 };
 
-const { CartHost } = await import(join(ROOT, 'index.js'));
-const { runWindowed } = await import(join(ROOT, 'bin', 'play-window.js'));
+const { CartHost } = await import(pathToFileURL(join(ROOT, 'index.js')).href);
+const { runWindowed } = await import(pathToFileURL(join(ROOT, 'bin', 'play-window.js')).href);
 
 let host = null;
 class Spy extends CartHost {

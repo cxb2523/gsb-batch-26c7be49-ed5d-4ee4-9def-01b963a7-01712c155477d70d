@@ -514,7 +514,10 @@ export async function runWindowed(cartPath, opt, { CartHost, toInt16, gpuLostMes
     closing = true;
     persistSave();
     try { audioDev?.close(); } catch { /* already gone */ }
+    // Both are idempotent, so a quit() reached twice (a close event AND
+    // SIGINT) releases nothing twice and raises nothing.
     try { footSwitch?.close(); } catch { /* already gone */ }
+    try { padSlots?.close(); } catch { /* already gone */ }
     // The surface before the window it presents to (the device is the cart's;
     // host.destroy() releases it).
     try { wgpuWindow?.destroy(); } catch { /* already gone */ }

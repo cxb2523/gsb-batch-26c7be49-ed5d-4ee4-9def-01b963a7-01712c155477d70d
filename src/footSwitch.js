@@ -7,16 +7,20 @@
  * 0x0C), so sdl.controller never lists it. It is read raw through node-hid
  * (an optional dependency: without it, or without a pedal, nothing changes)
  * and its pedals are OR'ed into pad 0 next to the keyboard and the first
- * controller, so a pedal plays alongside whatever pad 0 already is.
+ * controller, so a pedal plays alongside whatever pad 0 already is, whether
+ * or not a controller is attached.
  *
  * Pedals map by position to the face buttons in the same left-to-right order
  * they sit under the foot: left = west (X), middle = south (A), right = east (B).
  * BUTTON names are positional (SDL's a/b/x/y: A south, B east, X west, Y north).
  *
  * The device sends a report only when a pedal changes, so the last report is
- * the held state. A pedal plugged in after start is picked up (polled every
- * POLL_MS while none is open), and one unplugged mid-press releases its
- * buttons: the read error closes it and drops its state.
+ * the held state. The device list is re-read every POLL_MS and reconciled
+ * against the open pedals -- not only when nothing is open -- so a pedal
+ * plugged in while another is already open is picked up, and one unplugged
+ * (whether the driver raises an error or the device just disappears from the
+ * list) closes and releases its buttons. A stale held state must never reach
+ * pad 0 after the pedal is gone.
  */
 import { BUTTON } from './abi.js';
 
@@ -32,6 +36,9 @@ export const FOOT_SWITCHES = [
 ];
 
 const POLL_MS = 2000;
+
+const knownSwitch = (info) => FOOT_SWITCHES.find(
+  (s) => s.vendorId === info.vendorId && s.productId === info.productId);
 
 /** BUTTON mask for one report from `sw`. */
 export function reportButtons(sw, report) {
@@ -49,46 +56,77 @@ export function reportButtons(sw, report) {
  */
 export async function openFootSwitches({ hid, log = () => {}, pollMs = POLL_MS } = {}) {
   if (!hid) {
-    try { hid = (await import('node-hid')).default; } catch { return null; } // optional dependency
+    try {
+      const mod = await import('node-hid');
+      hid = mod.default ?? mod;
+    } catch {
+      return null; // optional dependency
+    }
   }
-  const open = new Map(); // path -> { sw, dev, mask }
+  // A stub or a partially-installed module may resolve yet carry nothing
+  // usable; treat that as "no pedal" rather than polling against undefined.
+  if (typeof hid.devices !== 'function' || typeof hid.HID !== 'function') return null;
+  const open = new Map(); // path -> { sw, dev, mask, onData, onError }
   let closed = false;
+
+  function drop(path, entry) {
+    if (open.get(path) !== entry) return;
+    open.delete(path);
+    try { entry.dev.removeListener?.('data', entry.onData); } catch { /* stand-in */ }
+    try { entry.dev.removeListener?.('error', entry.onError); } catch { /* stand-in */ }
+    try { entry.dev.close(); } catch { /* gone with the hardware */ }
+  }
 
   function scan() {
     if (closed) return;
     let list;
     try { list = hid.devices(); } catch { return; }
+    if (!Array.isArray(list)) return;
+
+    // Anything still open whose path left the list is unplugged: close it so
+    // its last report cannot keep a button held on pad 0.
+    for (const [path, entry] of open) {
+      if (!list.some((info) => info.path === path)) drop(path, entry);
+    }
+
     for (const info of list) {
-      const sw = FOOT_SWITCHES.find((s) => s.vendorId === info.vendorId && s.productId === info.productId);
+      const sw = info && knownSwitch(info);
       if (!sw || !info.path || open.has(info.path)) continue;
       let dev;
       try { dev = new hid.HID(info.path); } catch { continue; } // busy or just unplugged
-      const entry = { sw, dev, mask: 0 };
+      // The stand-in's handle may be a plain EventEmitter or may lack `on`
+      // entirely; a pedal we cannot listen to is no pedal.
+      if (typeof dev?.on !== 'function') { try { dev?.close?.(); } catch { /* gone */ } continue; }
+      const entry = { sw, dev, mask: 0, onData: null, onError: null };
+      entry.onData = (r) => {
+        if (closed || open.get(info.path) !== entry) return;
+        entry.mask = reportButtons(sw, r);
+      };
+      entry.onError = () => drop(info.path, entry); // a read error is the driver's unplug
       open.set(info.path, entry);
-      dev.on('data', (r) => { entry.mask = reportButtons(sw, r); });
-      dev.on('error', () => {
-        open.delete(info.path);
-        try { dev.close(); } catch { /* gone with the hardware */ }
-      });
+      dev.on('data', entry.onData);
+      dev.on('error', entry.onError);
       log(`wasmcart: ${sw.name} on pad 0 (left X, middle A, right B)`);
     }
   }
 
   scan();
-  const timer = setInterval(() => { if (open.size === 0) scan(); }, pollMs);
+  const timer = setInterval(scan, pollMs);
   timer.unref?.();
 
   return {
     /** BUTTON mask of every held pedal on every open foot switch */
     buttons() {
+      if (closed) return 0;
       let m = 0;
       for (const e of open.values()) m |= e.mask;
       return m;
     },
     close() {
+      if (closed) return;
       closed = true;
       clearInterval(timer);
-      for (const e of open.values()) { try { e.dev.close(); } catch { /* gone */ } }
+      for (const [path, entry] of [...open]) drop(path, entry);
       open.clear();
     },
   };

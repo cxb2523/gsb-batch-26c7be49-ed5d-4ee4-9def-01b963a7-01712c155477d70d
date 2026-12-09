@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.45.1
+
+**Windowed-player input keeps one slot per controller, and the keyboard and USB pedal always play pad 0.**
+No change to the ABI or to what a cart sees.
+
+- A controller that arrived while all four slots were taken used to be lost for the rest of the session: only `deviceAdd`
+  opened anything, and nothing raised it again for a device already in SDL's list. `src/padSlots.js` now reconciles every
+  frame and on every device event against SDL's `devices` list, so a waiting controller takes the first slot freed after
+  that (or any other slot that opens up) and the already-seated players keep theirs.
+  - The reconciliation also covers @kmamal/sdl 0.11's in-place device reuse: its list reconcile `Object.assign`s a new
+    device into a freed list slot and raises neither `deviceAdd` nor `deviceRemove`, so a slot's old id simply left the
+    list. It is emptied, and the newcomer opened, on the next frame.
+  - `buttons`/`axes`/`devices` are SDL-polling getters, so a read can dispatch an unplug mid-frame. A slot whose
+    controller went is detected after the read and reported as zeroed, not as its last held state: a pad yanked mid-press
+    no longer keeps a character walking. Every slot's pad now carries explicit zeros for buttons and all six axes even
+    when disconnected, so a cart reading a stale struct cannot see the previous player's input.
+  - Triggers settle per slot and per axis: each controller (or pad swapped into a slot) learns its own rest point in its
+    own first `TRIGGER_SETTLE_MS`, during which it reads released. One pad's rest never re-scales another's.
+- `bin/play-window.js` now calls `padSlots.close()` in `quit()`. Controllers and their listeners were never released, so a
+  long session leaked an open instance per plug/unplug and left `deviceAdd`/`deviceRemove` handlers registered after the
+  window closed. `close()` removes the listeners, closes every controller, and is idempotent (a second quit is silent).
+- `src/footSwitch.js`: the device list is now re-read on every poll, not only while no pedal is open, so a pedal plugged
+  in while another is already open is picked up. A pedal that disappears from `hid.devices()` (the Windows unplug path,
+  which raises no `error`) is closed and its buttons released instead of keeping the last report's state held. A report
+  that arrives from a closed handle is ignored, and `close()` stops the poll timer and is idempotent. Keyboard and pedals
+  are OR'ed into pad 0 whether or not a controller is attached.
+
+`test/pad-slots.test.js` and `test/foot-switch.test.js` cover each case with a control that must read differently.
+`test/input.test.js` boots the real `runWindowed()` against fakes and asserts what the cart saw (pads 0..3, the
+keyboard/pedal OR, unplug zeroing, and the quit path releasing both inputs).
+
 ## 0.45.0
 
 **wasmcart.h declares glCompressedTexImage3D and glGetStringi.** Every host already served both `gl` imports (the JS
