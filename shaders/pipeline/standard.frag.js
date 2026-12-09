@@ -184,6 +184,12 @@ void main() {
     data.eyeDirWorld = vec3(uInverseViewMatrix * vec4(data.eyeDirView, 0.0));
     data.indirectDiffuse = vec3(0.0);
     data.indirectSpecular = vec3(0.0);
+    // Direct-light accumulators must start at zero every frame. The light
+    // evaluation chunks only append to them (data.directColor += ...), so
+    // leaving these members uninitialized reads undefined register state and
+    // causes intermittent black or garbage frames when the light set changes.
+    data.directColor = vec3(0.0);
+    data.transmitted = vec3(0.0);
     data.ao = 1.0;
     data.opacity = 1.0;
 

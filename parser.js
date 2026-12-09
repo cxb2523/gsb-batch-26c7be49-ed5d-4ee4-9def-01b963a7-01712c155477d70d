@@ -106,35 +106,130 @@ layout (location = 2) out vec4 outEmissive;`,
 }
 
 /**
- * Unroll loops (looped preceded by "#pragma unroll_loop") for lights and
- * replace their constant iterators
+ * Light types handled by the standard pipeline together with the count
+ * macro each one uses in the GLSL sources.
  *
- * @param {string} src
- * @param {object} options
- * @returns {string}
+ * @type {Array<{ key: string, macro: string }>}
  */
-export function replaceStrings(src, options) {
-  // Unroll loop
-  const unrollLoopPattern =
-    /#pragma unroll_loop[\s]+?for \(int i = (\d+); i < (\d+|\D+); i\+\+\) \{([\s\S]+?)(?=\})\}/g;
+const LIGHT_TYPES = [
+  { key: "ambient", macro: "NUM_AMBIENT_LIGHTS" },
+  { key: "directional", macro: "NUM_DIRECTIONAL_LIGHTS" },
+  { key: "point", macro: "NUM_POINT_LIGHTS" },
+  { key: "spot", macro: "NUM_SPOT_LIGHTS" },
+  { key: "area", macro: "NUM_AREA_LIGHTS" },
+];
 
-  src = src.replace(unrollLoopPattern, (match, start, end, snippet) => {
-    let unroll = "";
+/**
+ * Resolve the current number of lights of every type from the `options`
+ * object accepted by {@link replaceStrings}.
+ *
+ * Both calling conventions are supported:
+ * - arrays of light entities (pex-renderer contract):
+ *   `{ directionalLights: [light, light] }` -> 2
+ * - plain counts (README example): `{ directionalLights: 3 }` -> 3
+ *
+ * Missing, `null` or otherwise empty values resolve to `0`, so a removed
+ * light type can never keep contributing stale loop iterations.
+ *
+ * @param {object} [options={}]
+ * @returns {Record<string, number>} counts keyed by both the option key
+ *   (e.g. `directional`) and the GLSL macro name (`NUM_DIRECTIONAL_LIGHTS`)
+ */
+export function resolveLightCounts(options = {}) {
+  const opts = options ?? {};
+  const counts = {};
 
-    // Replace lights number
-    end = end
-      .replace(/NUM_AMBIENT_LIGHTS/g, options.ambientLights.length || 0)
-      .replace(/NUM_DIRECTIONAL_LIGHTS/g, options.directionalLights.length || 0)
-      .replace(/NUM_POINT_LIGHTS/g, options.pointLights.length || 0)
-      .replace(/NUM_SPOT_LIGHTS/g, options.spotLights.length || 0)
-      .replace(/NUM_AREA_LIGHTS/g, options.areaLights.length || 0);
+  for (const { key, macro } of LIGHT_TYPES) {
+    const value = opts[`${key}Lights`];
+    let count = 0;
 
-    for (let i = Number.parseInt(start); i < Number.parseInt(end); i++) {
-      unroll += snippet.replace(/\[i\]/g, `[${i}]`);
+    if (Array.isArray(value)) {
+      count = value.length;
+    } else if (typeof value === "number" && Number.isFinite(value)) {
+      count = value;
+    } else if (value != null && typeof value.length === "number") {
+      // Array-like collections (e.g. objects exposing a numeric `length`).
+      count = value.length;
     }
 
-    return unroll;
-  });
+    count = Math.max(0, Math.trunc(count));
+    counts[key] = count;
+    counts[macro] = count;
+  }
+
+  return counts;
+}
+
+/**
+ * Unroll loops (looped preceded by "#pragma unroll_loop") for lights and
+ * replace their constant iterators with the current light counts.
+ *
+ * The transformation is a pure function of `src` and `options`: the input
+ * template string is never mutated and no state is kept between calls.
+ * Generating a new source per frame therefore cannot carry loop bodies or
+ * shadow-map indices from a previous light combination.
+ *
+ * Beyond unrolling the `#pragma` loops, every remaining `NUM_*_LIGHTS`
+ * macro use in the shader body (the `#if` guards, light uniform arrays and
+ * shadow-map arrays) is synchronized to the same resolved count. Lines
+ * that *define* the macros (the header prepended by {@link build}) are
+ * preserved, so the result is valid whether or not the caller supplied
+ * matching `NUM_*_LIGHTS` defines.
+ *
+ * @param {string} src
+ * @param {object} [options={}]
+ * @returns {string}
+ */
+export function replaceStrings(src, options = {}) {
+  const counts = resolveLightCounts(options ?? {});
+
+  // Unroll loop
+  const unrollLoopPattern =
+    /#pragma unroll_loop\s+for\s*\(\s*int\s+([A-Za-z_]\w*)\s*=\s*(\d+)\s*;\s*\1\s*<\s*([^;]+?)\s*;\s*\1\s*\+\+\s*\)\s*\{([\s\S]+?)(?=\})\}/g;
+
+  src = src.replace(
+    unrollLoopPattern,
+    (match, indexVar, start, bound, snippet) => {
+      const boundText = bound.trim();
+      let end;
+
+      const macroMatch = /^NUM_([A-Z_]+)_LIGHTS$/.exec(boundText);
+      if (macroMatch) {
+        end = counts[`NUM_${macroMatch[1]}_LIGHTS`] ?? 0;
+      } else if (/^\d+$/.test(boundText)) {
+        end = Number.parseInt(boundText, 10);
+      } else {
+        // Unrecognized bound expression: leave the original loop untouched
+        // instead of risk emitting an incorrect unroll.
+        return match;
+      }
+
+      let unroll = "";
+      const indexPattern = new RegExp(`\\[${indexVar}\\]`, "g");
+
+      for (let i = Number.parseInt(start, 10); i < end; i++) {
+        unroll += snippet.replace(indexPattern, `[${i}]`);
+      }
+
+      return unroll;
+    },
+  );
+
+  // Synchronize the count macros still referenced by guards and array
+  // declarations (light arrays AND their shadow-map arrays) with the exact
+  // counts used to unroll the evaluation loops. `#define` lines coming from
+  // parser.build are left as-is.
+  const countMacroPattern = /NUM_(AMBIENT|DIRECTIONAL|POINT|SPOT|AREA)_LIGHTS/g;
+
+  src = src
+    .split("\n")
+    .map((line) => {
+      if (/^\s*#\s*define\b/.test(line)) return line;
+      return line.replace(countMacroPattern, (macro) =>
+        String(counts[macro] ?? 0),
+      );
+    })
+    .join("\n");
 
   return src;
 }

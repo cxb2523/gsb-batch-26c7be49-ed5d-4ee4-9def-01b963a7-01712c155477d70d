@@ -101,7 +101,7 @@ void PCSSFindBlocker(
 float PCSSPCFFilter(sampler2D depths, vec2 size, vec2 uv, float compare, float near, float far, vec2 dz_duv, mat2 R, vec2 filterRadiusUV, bool ortho) {
   float result = 0.0;
 
-  for (int i = 0; i < PCSS_PCF_NUM_SAMPLES; ++i) {
+  for (int i = 0; i < PCSS_PCF_NUM_SAMPLES; i++) {
     #if (__VERSION__ < 300)
       vec2 r = vogelDiskSample(float(i), float(PCSS_PCF_NUM_SAMPLES));
     #else
@@ -186,7 +186,7 @@ void PCSSFindBlockerCube(
 float PCSSPCFFilterCube(samplerCube depths, vec2 size, vec3 direction, float compare, mat2 R, float filterRadius) {
   float result = 0.0;
 
-  for (int i = 0; i < PCSS_PCF_NUM_SAMPLES; ++i) {
+  for (int i = 0; i < PCSS_PCF_NUM_SAMPLES; i++) {
     #if (__VERSION__ < 300)
       vec2 r = vogelDiskSample(float(i), float(PCSS_PCF_NUM_SAMPLES));
     #else
