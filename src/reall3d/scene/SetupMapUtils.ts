@@ -38,6 +38,7 @@ import {
     GetCameraLookUp,
     MapSortSplatMeshRenderOrder,
     MapSceneTraverseDispose,
+    OnViewerDispose,
 } from '../events/EventConstants';
 import { Events } from '../events/Events';
 import { Reall3dMapViewerOptions } from '../mapviewer/Reall3dMapViewerOptions';
@@ -244,7 +245,9 @@ export function setupMapUtils(events: Events) {
         return dirLight;
     });
 
-    window.addEventListener('beforeunload', () => fire(ViewerDispose));
+    const onBeforeUnload = () => fire(ViewerDispose);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    on(OnViewerDispose, () => window.removeEventListener('beforeunload', onBeforeUnload), true);
 }
 
 export function initMapViewerOptions(options: Reall3dMapViewerOptions): Reall3dMapViewerOptions {

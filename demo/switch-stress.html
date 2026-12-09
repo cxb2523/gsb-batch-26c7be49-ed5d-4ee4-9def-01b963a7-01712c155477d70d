@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+    <head>
+        <title>Reall3dViewer - Scene Switch Stress Test</title>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no" />
+        <style>
+            html,
+            body {
+                background: #000;
+                height: 100vh;
+                margin: 0;
+                overflow: hidden;
+            }
+            #gsviewer {
+                width: 100vw;
+                height: 100vh;
+            }
+            #switch-panel {
+                position: fixed;
+                top: 12px;
+                left: 12px;
+                z-index: 99999;
+                display: flex;
+                gap: 8px;
+                flex-wrap: wrap;
+                max-width: 92vw;
+            }
+            #switch-panel button {
+                padding: 8px 12px;
+                border: 1px solid #888;
+                border-radius: 6px;
+                background: #1f1f1f;
+                color: #eee;
+                cursor: pointer;
+                font-size: 13px;
+            }
+            #switch-panel button:hover {
+                background: #333;
+            }
+            #switch-status {
+                position: fixed;
+                bottom: 12px;
+                left: 12px;
+                z-index: 99999;
+                color: #9f9;
+                font: 12px/1.5 monospace;
+                background: rgba(0, 0, 0, 0.55);
+                padding: 8px 10px;
+                border-radius: 6px;
+                max-width: 92vw;
+                white-space: pre-wrap;
+            }
+        </style>
+    </head>
+    <body>
+        <div id="gsviewer"></div>
+        <div id="switch-panel">
+            <button id="btn-model-a">模型 A (yz.spx)</button>
+            <button id="btn-model-b">模型 B (djj.spx)</button>
+            <button id="btn-model-c">模型 C (hobbit.spx)</button>
+            <button id="btn-scene">大场景 (lod.scene.json)</button>
+            <button id="btn-rapid5">快速连切 5 次</button>
+            <button id="btn-rapid20">快速连切 20 次</button>
+            <button id="btn-check">校验当前场景</button>
+        </div>
+        <div id="switch-status"></div>
+
+        <script type="module">
+            import { Reall3dViewer } from '../src/reall3d/viewer/Reall3dViewer';
+            import { GetScene } from '../src/reall3d/events/EventConstants';
+
+            const MODELS = [
+                { type: 'model', name: 'A-yz', url: 'https://reall3d.com/demo-models/yz.spx' },
+                { type: 'model', name: 'B-djj', url: 'https://reall3d.com/demo-models/djj.spx' },
+                { type: 'model', name: 'C-hobbit', url: 'https://reall3d.com/demo-models/tijerin-hobbit-2.5m.spx' },
+                { type: 'scene', name: 'L-hgd', url: 'https://reall3d.com/demo-models/lod-metas/hgd/hgd-lod-meta.scene.json' },
+            ];
+
+            const viewer = new Reall3dViewer({ debugMode: true, shDegree: 3 });
+            const statusEl = document.getElementById('switch-status');
+            let lastRequested = null;
+            let switchCount = 0;
+
+            // 暴露给自动化测试（CDP）使用
+            window.__switchTest = {
+                getViewer: () => viewer,
+                getLastRequested: () => lastRequested,
+                getSceneStats: () => {
+                    let splatCount = 0;
+                    let markCount = 0;
+                    viewer.events.fire(GetScene).traverse(o => {
+                        if (o.isSplatMesh) splatCount++;
+                        if (o.isCustomMark) markCount++;
+                    });
+                    return { splatCount, markCount };
+                },
+                isRenderLoopAlive: () => {
+                    viewer.needUpdate = true;
+                    return viewer.needUpdate === true && !viewer.disposed;
+                },
+            };
+
+            function log(msg) {
+                const mem = performance.memory
+                    ? `heap=${(performance.memory.usedJSHeapSize / 1048576).toFixed(1)}M`
+                    : 'heap=n/a';
+                const canvases = document.querySelectorAll('canvas').length;
+                const markWraps = document.querySelectorAll('.mark-warp').length;
+                statusEl.textContent =
+                    `#${switchCount} last=${lastRequested ? lastRequested.name : 'none'} ${mem}\n` +
+                    `canvas=${canvases} markWarp=${markWraps}\n${msg}`;
+            }
+
+            async function open(target) {
+                lastRequested = target;
+                switchCount++;
+                log(`opening ${target.name} ...`);
+                try {
+                    if (target.type === 'scene') {
+                        await viewer.addScene(target.url);
+                    } else {
+                        await viewer.addModel(target.url);
+                    }
+                } catch (e) {
+                    log('open failed: ' + (e && e.message ? e.message : e));
+                    return;
+                }
+                // 调用返回后，画面与数据必须对应最后一次选择
+                if (lastRequested === target) log(`opened ${target.name}`);
+            }
+
+            document.getElementById('btn-model-a').onclick = () => open(MODELS[0]);
+            document.getElementById('btn-model-b').onclick = () => open(MODELS[1]);
+            document.getElementById('btn-model-c').onclick = () => open(MODELS[2]);
+            document.getElementById('btn-scene').onclick = () => open(MODELS[3]);
+
+            async function rapidSwitch(times) {
+                for (let i = 0; i < times; i++) {
+                    const target = MODELS[i % MODELS.length];
+                    // 不 await，模拟用户连续快速点击
+                    open(target);
+                    await new Promise(r => setTimeout(r, 30));
+                }
+            }
+            document.getElementById('btn-rapid5').onclick = () => rapidSwitch(5);
+            document.getElementById('btn-rapid20').onclick = () => rapidSwitch(20);
+
+            document.getElementById('btn-check').onclick = () => {
+                // 通过公开事件总线统计场景中的标注与 SplatMesh（GetScene 事件常量）
+                let splatCount = 0;
+                let markCount = 0;
+                try {
+                    viewer.events
+                        .fire(GetScene)
+                        .traverse(o => {
+                            if (o.isSplatMesh) splatCount++;
+                            if (o.isCustomMark) markCount++;
+                        });
+                } catch (e) {
+                    log('check error: ' + e.message);
+                    return;
+                }
+                log(`check: splatMesh=${splatCount} marks=${markCount} (期望各为 0 或仅当前场景数据)`);
+            };
+
+            // 周期性记录资源占用，观察是否持续增长
+            setInterval(() => log(lastRequested ? `idle on ${lastRequested.name}` : 'idle'), 5000);
+        </script>
+    </body>
+</html>

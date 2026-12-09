@@ -76,6 +76,7 @@ import {
     OnLoadAndRenderPointCloudPly,
     SetViewerApi,
     GetOrignMetaString,
+    ViewerIsSwitchTokenStale,
 } from '../events/EventConstants';
 import { SplatMesh } from '../meshs/splatmesh/SplatMesh';
 import { ModelOptions } from '../modeldata/ModelOptions';
@@ -92,6 +93,7 @@ import { loadFile } from '../modeldata/loaders/FileLoader';
 import { MinimapOptions } from '../scene/SetupMinimap';
 import { setupAllEventsVerwer } from '../scene/SetupAllEvents';
 import { CameraControls } from '../scene/SetupCameraControls';
+import { SceneSwitchGuard } from './SceneSwitchGuard';
 
 /**
  * Built-in Gaussian Splatting model viewer
@@ -101,11 +103,14 @@ export class Reall3dViewer {
     private splatMesh: SplatMesh;
     private events: Events;
     private metaMatrix: Matrix4;
+    /** 场景切换世代守卫：快速连续切换时，旧场景未决异步结果一律作废 */
+    private switchGuard: SceneSwitchGuard;
 
     public needUpdate: boolean = true;
 
     constructor(opts: Reall3dViewerOptions = {}) {
         console.info('Reall3dViewer', ViewerVersion);
+        this.switchGuard = new SceneSwitchGuard();
         this.init(initGsViewerOptions(opts));
         !opts.disableDropLocalFile && this.enableDropLocalFile();
     }
@@ -129,6 +134,7 @@ export class Reall3dViewer {
         const events = new Events();
         opts.viewerEvents = events;
         that.events = events;
+        that.switchGuard.bindEvents(events);
         const on = (key: number, fn?: Function, multiFn?: boolean): Function | Function[] => events.on(key, fn, multiFn);
         const fire = (key: number, ...args: any): any => events.fire(key, ...args);
 
@@ -248,16 +254,20 @@ export class Reall3dViewer {
         fire(SetViewerApi);
     }
 
+    /** 拖拽本地文件的事件处理器引用，销毁时移除，避免反复构造时累积 document 监听 */
+    private dropFileHandler: (e: DragEvent) => Promise<void>;
+    private dragoverHandler: (e: DragEvent) => void;
+
     /**
      * 允许拖拽本地文件进行渲染（支持模型文件、*.meta.json文件、*.scene.json文件）
      */
     private enableDropLocalFile(): void {
         const that = this;
-        document.addEventListener('dragover', function (e) {
+        that.dragoverHandler = (e: DragEvent) => {
             e.preventDefault();
             e.stopPropagation();
-        });
-        document.addEventListener('drop', async function (e) {
+        };
+        that.dropFileHandler = async (e: DragEvent) => {
             e.preventDefault();
             e.stopPropagation();
             globalEv.fire(StopBgAudio);
@@ -282,7 +292,7 @@ export class Reall3dViewer {
                 isSceneJson = true;
             } else if (file.name.endsWith('.glb')) {
                 format = 'glb';
-                globalEv.on('Information-ver', () => `glb`);
+                globalEv.replace('Information-ver', () => `glb`);
             } else if (file.name.endsWith('.meta.json')) {
                 // 不得而知，待后续进一步检查
             } else {
@@ -312,7 +322,10 @@ export class Reall3dViewer {
                 that.events.fire(FocusAabbCenter);
             }
             URL.revokeObjectURL(url);
-        });
+        };
+
+        document.addEventListener('dragover', that.dragoverHandler);
+        document.addEventListener('drop', that.dropFileHandler);
     }
 
     /**
@@ -422,13 +435,18 @@ export class Reall3dViewer {
     }
 
     /**
-     * 重置
+     * 重置。会使此前场景所有未完成的异步加载结果立即失效，
+     * 并释放旧场景的渲染器、Worker、纹理、标注、飞行路线等全部资源。
      */
     public reset(opts: Reall3dViewerOptions = {}): void {
         const that = this;
+        // 先作废旧场景世代：任何尚未完成的加载回调恢复后都将自行退出
+        that.switchGuard.beginSwitch();
         that.dispose();
         that.disposed = false;
         that.init(initGsViewerOptions(opts));
+        // init 会重建事件总线，重新挂接守卫查询
+        that.switchGuard.bindEvents(that.events);
     }
 
     /**
@@ -451,12 +469,19 @@ export class Reall3dViewer {
         const on = (key: number, fn?: Function, multiFn?: boolean): Function | Function[] => this.events.on(key, fn, multiFn);
         const fire = (key: number, ...args: any): any => that.events.fire(key, ...args);
 
+        // 本次打开的世代凭证：恢复执行后若已切换到其它场景则立即终止，旧结果不得影响新场景。
+        // reset() 本身也会推进世代，因此在 reset 完成后再取证，保证后续 await 的比对基准正确。
+        let switchToken = that.switchGuard.getToken();
+        const isStale = (): boolean => that.disposed || that.switchGuard.isStale(switchToken);
+
         let meta: MetaData = {};
         if (sceneUrl.endsWith('.scene.json')) {
             try {
                 const res = await fetch(sceneUrl, { mode: 'cors', credentials: 'omit', cache: 'reload' });
+                if (isStale()) return;
                 if (res.status === 200) {
                     meta = await res.json();
+                    if (isStale()) return;
                 } else {
                     return console.error('scene file fetch failed, status:', res.status);
                 }
@@ -465,6 +490,7 @@ export class Reall3dViewer {
             }
         } else {
             meta = await genDefaultSceneMeta(sceneUrl);
+            if (isStale()) return;
         }
         const orignMetaString = JSON.stringify(meta);
 
@@ -482,6 +508,9 @@ export class Reall3dViewer {
         opts.viewMode = meta.viewMode;
         meta.background && (opts.background = meta.background);
         that.reset({ ...opts });
+        // reset 推进了世代，刷新本次凭证；若在 reset 期间又发生了切换则直接终止
+        switchToken = that.switchGuard.getToken();
+        if (isStale()) return;
 
         on(GetOrignMetaString, () => orignMetaString);
         const baseUrl = getUrl(sceneUrl, location.href);
@@ -508,6 +537,8 @@ export class Reall3dViewer {
         that.splatMesh.meta = meta;
         isMobile && (meta.cameraInfo?.position || meta.cameraInfo?.lookAt) && that.events.fire(GetControls)._dollyOut(0.7); // 手机适当缩小
 
+        // 显式清空旧场景的飞行路线与标注，再按当前元数据初始化，确保新场景只显示自己的数据
+        fire(ClearFlyPosition);
         fire(OnSetFlyPositions, meta.flyPositions || []);
         fire(OnSetFlyTargets, meta.flyTargets || []);
         fire(OnSetFlyDuration, meta.flyDuration);
@@ -516,6 +547,7 @@ export class Reall3dViewer {
         // 加载模型
         that.splatMesh.addModel({ url: meta.url, baseUrl }, meta);
         await fire(OnSetWaterMark, meta.watermark || meta.name);
+        if (isStale()) return;
         fire(GetControls).updateRotateAxis();
 
         ((isMobile && meta.mobileEnableJoystick) || (!isMobile && meta.pcEnableJoystick)) && fire(ShowJoystick);
@@ -530,6 +562,10 @@ export class Reall3dViewer {
         if (that.disposed) return;
         const on = (key: number | string, fn?: Function, multiFn?: boolean): Function | Function[] => this.events.on(key, fn, multiFn);
         const fire = (key: number, ...args: any): any => that.events.fire(key, ...args);
+
+        // 本次打开的世代凭证：连续快速切换时，旧模型尚未完成的 fetch/解析/水印等回调恢复后一律作废
+        const switchToken = that.switchGuard.beginSwitch();
+        const isStale = (): boolean => that.disposed || that.switchGuard.isStale(switchToken);
 
         // 参数整理
         let isMetaUrl = false;
@@ -558,8 +594,10 @@ export class Reall3dViewer {
             try {
                 metaUrl = metaUrl || modelOpts.url.substring(0, modelOpts.url.lastIndexOf('.')) + '.meta.json'; // xxx/abc.spx => xxx/abc.meta.json
                 const res = await fetch(metaUrl, { mode: 'cors', credentials: 'omit', cache: 'reload' });
+                if (isStale()) return;
                 if (res.status === 200) {
                     meta = await res.json();
+                    if (isStale()) return;
                 } else {
                     console.warn('meta file fetch failed, status:', res.status);
                 }
@@ -614,6 +652,9 @@ export class Reall3dViewer {
         on(GetMeta, () => meta);
         fire(OnMetaDataLoaded);
         setupPlayer(that.events);
+
+        // 先清空上一个模型遗留的飞行路线，再应用当前模型元数据，避免旧路线残留到新场景
+        fire(ClearFlyPosition);
         fire(OnSetFlyDuration, meta.flyDuration);
 
         meta.bgAudio && globalEv.fire(PlaytBgAudio, meta.bgAudio, true);
@@ -627,6 +668,7 @@ export class Reall3dViewer {
         // 加载模型
         if (modelOpts.format === 'glb') {
             const fileBytes: Uint8Array = await loadFile(modelOpts.url, that.events);
+            if (isStale()) return;
             fire(OnFetchStop, 100);
             const ui32s = new Uint32Array(fileBytes.slice(0, 32).buffer);
             const jsonLength4 = Math.floor((ui32s[3] + 3) / 4) * 4;
@@ -643,10 +685,14 @@ export class Reall3dViewer {
                 modelOpts.url = URL.createObjectURL(new Blob([spzBytes as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }));
                 modelOpts.format = 'spz';
 
-                globalEv.on('Information-ver', () => `glb-spz`);
+                globalEv.replace('Information-ver', () => `glb-spz`);
 
                 this.splatMesh.addModel(modelOpts, meta);
                 await fire(OnSetWaterMark, meta.watermark || meta.name);
+                if (isStale()) {
+                    URL.revokeObjectURL(modelOpts.url);
+                    return;
+                }
                 URL.revokeObjectURL(modelOpts.url);
                 modelOpts.url = glburl;
             } else if (/KHR_gaussian_splatting/.test(sJson)) {
@@ -657,12 +703,16 @@ export class Reall3dViewer {
 
                 const ratio = '　' + computeCompressionRatio(splatBytes.byteLength / 32, fileBytes.byteLength);
                 const size = '　' + (fileBytes.byteLength / 1024 / 1024).toFixed(1) + 'M';
-                globalEv.on('Information-ver', () => `glb-gs`);
-                globalEv.on('Information-ratio', () => ratio);
-                globalEv.on('Information-size', () => size);
+                globalEv.replace('Information-ver', () => `glb-gs`);
+                globalEv.replace('Information-ratio', () => ratio);
+                globalEv.replace('Information-size', () => size);
 
                 this.splatMesh.addModel(modelOpts, meta);
                 await fire(OnSetWaterMark, meta.watermark || meta.name);
+                if (isStale()) {
+                    URL.revokeObjectURL(modelOpts.url);
+                    return;
+                }
                 URL.revokeObjectURL(modelOpts.url);
                 modelOpts.url = glburl;
             } else if (/com_github_gotoeasy_gsbox_webp_rgb_ply/.test(sJson)) {
@@ -673,6 +723,7 @@ export class Reall3dViewer {
                     .subarray(oJson.bufferViews[0].byteOffset || 0, oJson.bufferViews[0].byteLength);
 
                 const { count, plyBytes, xyzs, minY, maxY } = await parseRgbPly(dataBytes);
+                if (isStale()) return;
                 on('GetRgbPlyXyzs', () => xyzs);
                 on('GetRgbPlyMinY', () => minY);
                 on('GetRgbPlyMaxY', () => maxY);
@@ -680,8 +731,8 @@ export class Reall3dViewer {
                 modelOpts.format = 'ply';
 
                 await fire(OnLoadAndRenderPointCloudPly, urlBlob);
-                fire(Information, { renderSplatCount: count, visibleSplatCount: count, modelSplatCount: count, scene: 'small (glb-ply)' });
                 URL.revokeObjectURL(urlBlob);
+                if (!isStale()) fire(Information, { renderSplatCount: count, visibleSplatCount: count, modelSplatCount: count, scene: 'small (glb-ply)' });
             } else {
                 const urlBlob = URL.createObjectURL(new Blob([fileBytes as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }));
                 await this.loadGlb(urlBlob, meta);
@@ -692,6 +743,7 @@ export class Reall3dViewer {
             await fire(OnLoadAndRenderObj, modelOpts.url);
         } else if (modelOpts.format === 'ply' && modelOpts.url.startsWith('blob:')) {
             const fileBytes: Uint8Array = await loadFile(modelOpts.url, that.events);
+            if (isStale()) return;
             fire(OnFetchStop, 100);
 
             let header = new TextDecoder().decode(fileBytes.slice(0, 1024 * 2));
@@ -712,6 +764,7 @@ export class Reall3dViewer {
             this.splatMesh.addModel(modelOpts, meta);
             await fire(OnSetWaterMark, meta.watermark || meta.name);
         }
+        if (isStale()) return;
 
         isMobile && fire(GetControls)._dollyOut?.(0.7); // 手机适当缩小
         ((isMobile && meta.mobileEnableJoystick) || (!isMobile && meta.pcEnableJoystick)) && fire(ShowJoystick);
@@ -719,6 +772,8 @@ export class Reall3dViewer {
 
     private async loadGlb(urlBlob: string, meta: MetaData) {
         const fire = (key: number, ...args: any): any => this.events.fire(key, ...args);
+        // 记录发起时的世代，GLB 异步加载回调返回时若已切换场景则丢弃结果，避免旧模型挂到新场景
+        const switchToken = this.switchGuard?.getToken?.() ?? 0;
 
         const loader = new GLTFLoader();
         const dracoLoader = new DRACOLoader();
@@ -728,6 +783,7 @@ export class Reall3dViewer {
         loader.load(
             urlBlob,
             gltf => {
+                if (this.disposed || this.switchGuard?.isStale?.(switchToken)) return;
                 const model = gltf.scene;
 
                 // 对 MeshStandardMaterial 的极端参数进行修复，改为非金属，保证漫反射
@@ -756,8 +812,14 @@ export class Reall3dViewer {
         that.disposed = true;
         const fire = (key: number, ...args: any): any => that.events.fire(key, ...args);
 
+        // 立即作废旧场景世代，所有在途异步回调恢复后均判定为过期并退出
+        that.switchGuard.invalidate();
+
         const renderer: WebGLRenderer = fire(GetRenderer);
         const canvas = renderer.domElement as HTMLCanvasElement;
+
+        // 先停止渲染循环，避免销毁过程中再触发一帧访问已释放资源
+        renderer.setAnimationLoop(null);
 
         fire(OnViewerDispose);
         fire(CommonUtilsDispose);
@@ -769,7 +831,12 @@ export class Reall3dViewer {
         renderer.clear();
         renderer.dispose();
 
-        canvas.parentElement.removeChild(canvas);
+        canvas.parentElement?.removeChild(canvas);
+
+        // 移除拖拽监听，避免反复构造/切换时在 document 上累积
+        this.dragoverHandler && document.removeEventListener('dragover', this.dragoverHandler);
+        this.dropFileHandler && document.removeEventListener('drop', this.dropFileHandler);
+
         that.splatMesh = null;
         that.events.clear();
         that.events = null;

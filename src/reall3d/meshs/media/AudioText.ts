@@ -89,6 +89,12 @@ export class AudioText {
         that.audio?.stop();
         that.audio = null;
         that.opts = null;
+
+        // 移除解说文本 DOM，反复切换场景时不得在 body 上累积
+        const dom: HTMLDivElement = document.querySelector('.tv-text');
+        const container = dom?.parentElement;
+        dom?.remove();
+        container && !container.children.length && container.remove();
     }
 }
 

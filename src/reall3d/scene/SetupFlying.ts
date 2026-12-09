@@ -68,11 +68,16 @@ export function setupFlying(events: Events) {
         return rs;
     });
     on(OnSetFlyPositions, (v3s: number[]) => {
+        // 先清空再写入，新数据比旧数据短时不得残留旧轨迹点
+        flyPositions.length = 0;
+        flyOnceDone = false; // 新场景允许再次自动飞行一次
         for (let i = 0, max = (v3s.length / 3) | 0; i < max; i++) {
             flyPositions[i] = new Vector3(v3s[i * 3 + 0], v3s[i * 3 + 1], v3s[i * 3 + 2]);
         }
     });
     on(OnSetFlyTargets, (v3s: number[]) => {
+        // 先清空再写入，新数据比旧数据短时不得残留旧视点
+        flyTargets.length = 0;
         for (let i = 0, max = (v3s.length / 3) | 0; i < max; i++) {
             flyTargets[i] = new Vector3(v3s[i * 3 + 0], v3s[i * 3 + 1], v3s[i * 3 + 2]);
         }
@@ -302,6 +307,17 @@ export function setupFlying(events: Events) {
     on(
         OnViewerDispose,
         () => {
+            // 重置全部飞行状态，避免旧场景的飞行状态/曲线被新场景继承
+            flyEnable = false;
+            flyOnceDone = false;
+            isFlying = false;
+            curvePos = null;
+            curveTgt = null;
+            flyPositions.length = 0;
+            flyTargets.length = 0;
+            flyPauseTime = 0;
+            flyElapsed = 0;
+
             // Joystick Dispose
             manager?.destroy();
             let dom = document.getElementById('reall3dviewer-joystick-container');

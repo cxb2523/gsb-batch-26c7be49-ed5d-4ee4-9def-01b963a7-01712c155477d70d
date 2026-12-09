@@ -364,6 +364,7 @@ export function setupPlayer(events: Events) {
         loader.load(
             playerUrl,
             gltf => {
+                if (disposed) return; // 角色模型加载期间若已切换/销毁场景，丢弃结果避免旧角色进入新场景
                 const model = gltf.scene;
                 model.scale.set(playerScale, playerScale, playerScale);
                 model.rotation.set(0, 0, 0); // 重置原始旋转

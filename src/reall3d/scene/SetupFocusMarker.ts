@@ -3,7 +3,15 @@
 // ==============================================
 import { Scene, Vector3 } from 'three';
 import { Events } from '../events/Events';
-import { ViewerNeedUpdate, FocusMarkerSetOpacity, FocusMarkerAutoDisappear, FocusMarkerUpdate, GetScene, RunLoopByFrame } from '../events/EventConstants';
+import {
+    ViewerNeedUpdate,
+    FocusMarkerSetOpacity,
+    FocusMarkerAutoDisappear,
+    FocusMarkerUpdate,
+    GetScene,
+    RunLoopByFrame,
+    OnViewerDispose,
+} from '../events/EventConstants';
 import { CSS2DObject } from 'three/examples/jsm/Addons.js';
 
 export function setupFocusMarker(events: Events) {
@@ -13,6 +21,19 @@ export function setupFocusMarker(events: Events) {
 
     let css2dFocusMarker: CSS2DObject = initFocusMarker();
     const aryProcessDisappear: any[] = [];
+
+    // 销毁时停止自动消失循环并移除焦点标记，避免切换场景后旧标记与定时器残留
+    on(
+        OnViewerDispose,
+        () => {
+            if (disposed) return;
+            disposed = true;
+            while (aryProcessDisappear.length) aryProcessDisappear.pop().stop = true;
+            css2dFocusMarker?.removeFromParent?.();
+            css2dFocusMarker = null;
+        },
+        true,
+    );
 
     on(FocusMarkerSetOpacity, (val: number) => {
         if (disposed) return;

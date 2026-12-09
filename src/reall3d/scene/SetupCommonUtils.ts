@@ -52,11 +52,18 @@ export function setupCommonUtils(events: Events) {
     const fire = (key: number, ...args: any): any => events.fire(key, ...args);
 
     let circularAudioMask: CircularAudioMask;
-    on(LoadCircularAudioMask, (opt: CircularAudioMaskOptions) => (circularAudioMask = new CircularAudioMask(opt)));
+    on(LoadCircularAudioMask, (opt: CircularAudioMaskOptions) => {
+        // 新场景的音频遮罩加载前先释放上一个，避免反复切换时累积音频节点与 DOM
+        circularAudioMask?.dispose();
+        circularAudioMask = new CircularAudioMask(opt);
+    });
 
     on(IsDebugMode, () => fire(GetOptions).debugMode);
 
-    on(CommonUtilsDispose, () => (disposed = true));
+    on(CommonUtilsDispose, () => {
+        disposed = true;
+        cancelAnimationFrame(frameRafId); // 停止帧计数循环，切换场景后不再占用主线程
+    });
     on(
         OnViewerDispose,
         () => {
@@ -167,10 +174,12 @@ export function setupCommonUtils(events: Events) {
 
     // 按帧率执行
     let iFrameCount: number = 0;
-    (function countFrame() {
+    let frameRafId: number = 0;
+    function countFrame() {
         iFrameCount++;
-        !disposed && requestAnimationFrame(countFrame);
-    })();
+        if (!disposed) frameRafId = requestAnimationFrame(countFrame);
+    }
+    frameRafId = requestAnimationFrame(countFrame);
 
     on(RunLoopByFrame, (fnRun: Function, fnIsContinue: Function = null, div: number = 0) => {
         const run = () => {

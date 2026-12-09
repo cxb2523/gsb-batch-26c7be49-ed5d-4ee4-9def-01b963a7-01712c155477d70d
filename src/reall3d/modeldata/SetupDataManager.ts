@@ -42,6 +42,8 @@ import {
     GetModelShDegree,
     GetLodModelShDegree,
     OnLoadAndRenderPointCloudPly,
+    ViewerIsSwitchTokenStale,
+    ViewerGetCurrentSwitchToken,
 } from '../events/EventConstants';
 import { Events } from '../events/Events';
 import { ModelStatus, SplatModel } from './ModelData';
@@ -82,6 +84,10 @@ export function setupDataManager(events: Events) {
     let palettesUpdated = false;
     let smallSceneActivePoints: any = null; // Object
     let dataShDegree = 0;
+    // 当前模型对应的场景切换世代；切换后旧模型的一切在途处理均判定过期
+    let activeSwitchToken = 0;
+
+    const isStale = (token: number): boolean => disposed || !!fire(ViewerIsSwitchTokenStale, token);
 
     on(GetAabbCenter, () => splatModel?.aabbCenter || new Vector3());
 
@@ -127,7 +133,6 @@ export function setupDataManager(events: Events) {
             );
         triggerOnce = true;
     });
-
     on(GetShTexheight, async (shDegree: number, texwidth: number): Promise<number> => {
         const opts: SplatMeshOptions = fire(GetOptions);
         if (opts.bigSceneMode) return 1; // 大场景不支持
@@ -157,10 +162,13 @@ export function setupDataManager(events: Events) {
     });
 
     on(SetGaussianText, async (text: string, isY: boolean = true) => {
+        if (disposed || isStale(activeSwitchToken)) return;
         try {
             const isNgativeY = isInverted(splatModel?.header); // 是否倒立（superedit打开呈现倒立）
             textWatermarkData = await fire(GetGaussianText, text, isY, isNgativeY, splatModel?.opts?.format);
-            splatModel && (splatModel.textWatermarkVersion = Date.now());
+            // 水印为异步网络生成，返回时若已切换场景则丢弃，不得写入新场景模型
+            if (disposed || isStale(activeSwitchToken) || !splatModel) return;
+            splatModel.textWatermarkVersion = Date.now();
         } catch (e) {
             console.log('failed to generate watermark');
         }
@@ -193,7 +201,7 @@ export function setupDataManager(events: Events) {
     });
 
     async function mergeAndUploadData() {
-        if (disposed) return;
+        if (disposed || isStale(activeSwitchToken)) return;
 
         if (splatModel && (splatModel.status === ModelStatus.Invalid || splatModel.status === ModelStatus.FetchFailed)) {
             (fire(GetOptions) as SplatMeshOptions).viewerEvents?.fire(StopAutoRotate);
@@ -207,7 +215,9 @@ export function setupDataManager(events: Events) {
             // 已下载完，通知一次进度条
             const downloadCount = Math.min(splatModel.fetchLimit, splatModel.downloadSplatCount);
             downloadCount && !splatModel.notifyFetchStopDone && (splatModel.notifyFetchStopDone = true) && fire(OnFetchStop, downloadCount);
-            setTimeout(() => !textWatermarkData && fire(SetGaussianText, splatModel?.meta?.watermark));
+            setTimeout(() => {
+                if (!disposed && !isStale(activeSwitchToken) && !textWatermarkData) fire(SetGaussianText, splatModel?.meta?.watermark);
+            });
         } else {
             // 没下载完，更新下载进度条
             fire(OnFetching, (100 * splatModel.downloadSize) / splatModel.fileSize);
@@ -224,13 +234,16 @@ export function setupDataManager(events: Events) {
         if (mergeRunning) return;
         mergeRunning = true;
         setTimeout(async () => {
-            await mergeAndUploadSmallSceneData(downloadDone);
+            // 切换场景后该回调可能仍在事件队列中，过期则直接让出，绝不能把旧数据上传到新场景纹理
+            if (!disposed && !isStale(activeSwitchToken)) {
+                await mergeAndUploadSmallSceneData(downloadDone);
+            }
             mergeRunning = false;
         });
     }
 
     async function mergeAndUploadSmallSceneData(downloadDone: boolean) {
-        if (disposed) return;
+        if (disposed || isStale(activeSwitchToken)) return;
 
         const texture = texture0;
         const maxRenderCount = await fire(GetMaxRenderCount);
@@ -333,17 +346,24 @@ export function setupDataManager(events: Events) {
             dataShDegree = splatModel.dataShDegree;
             fire(SplatUpdateShDegree, opts.shDegree === undefined ? 3 : opts.shDegree);
             Promise.resolve().then(() => {
+                if (disposed || isStale(activeSwitchToken)) return;
                 fire(GetSplatActivePoints); // 小场景下载完时主动触发一次坐标分块
-                opts.disableTransitionEffectOnLoad && setTimeout(() => fire(OnSmallSceneShowDone), 6000); // 禁止特效时延后触发显示完成后期处理
+                opts.disableTransitionEffectOnLoad &&
+                    setTimeout(() => {
+                        if (!disposed && !isStale(activeSwitchToken)) fire(OnSmallSceneShowDone);
+                    }, 6000); // 禁止特效时延后触发显示完成后期处理
             });
 
             if (splatModel.meta.particleMode) {
                 // 粒子效果，先5秒加载过程，后5秒正常化过程
                 setTimeout(
                     () => {
+                        if (disposed || isStale(activeSwitchToken)) return;
                         fire(SplatUpdatePerformanceAct, performance.now() + 5000); // 后5秒正常化过程
                         fire(SplatUpdateParticleMode, 2); // 逐渐变化到正常
-                        setTimeout(() => !disposed && fire(OnSmallSceneShowDone, true), 6000); // 显示完成后期处理
+                        setTimeout(() => {
+                            if (!disposed && !isStale(activeSwitchToken)) fire(OnSmallSceneShowDone, true);
+                        }, 6000); // 显示完成后期处理
                     },
                     Math.max(5000 + performanceStart - performance.now(), 0), // 先5秒加载过程
                 );
@@ -354,6 +374,9 @@ export function setupDataManager(events: Events) {
 
     async function addModel(opts: ModelOptions, meta: MetaData) {
         if (disposed) return;
+        // 记录本次模型所属的场景切换世代，并先中断上一个模型可能仍在进行的下载
+        activeSwitchToken = fire(ViewerGetCurrentSwitchToken) || 0;
+        const token = activeSwitchToken;
         opts.fetchReload = isNeedReload(meta.updateDate || 0); // 7天内更新的重新下载
 
         const orgUrl = opts.url;
@@ -374,7 +397,7 @@ export function setupDataManager(events: Events) {
                 opts.url = URL.createObjectURL(new Blob([spzBytes as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }));
                 opts.format = 'spz';
 
-                globalEv.on('Information-ver', () => `glb-spz`);
+                globalEv.replace('Information-ver', () => `glb-spz`);
             } else if (/KHR_gaussian_splatting/.test(sJson)) {
                 const splatBytes = glbKhrGs2Splat(fileBytes);
                 opts.url = URL.createObjectURL(new Blob([splatBytes as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }));
@@ -382,9 +405,9 @@ export function setupDataManager(events: Events) {
 
                 const ratio = '　' + computeCompressionRatio(splatBytes.byteLength / 32, fileBytes.byteLength);
                 const size = '　' + (fileBytes.byteLength / 1024 / 1024).toFixed(1) + 'M';
-                globalEv.on('Information-ver', () => `glb-gs`);
-                globalEv.on('Information-ratio', () => ratio);
-                globalEv.on('Information-size', () => size);
+                globalEv.replace('Information-ver', () => `glb-gs`);
+                globalEv.replace('Information-ratio', () => ratio);
+                globalEv.replace('Information-size', () => size);
             } else {
                 console.warn('SplatMesh only loads GLB models with the KHR_gaussian_splatting extension.');
             }
@@ -396,7 +419,8 @@ export function setupDataManager(events: Events) {
         splatModel.fetchLimit = (isMobile ? meta.maxRenderCountOfMobile : meta.maxRenderCountOfPc) || 10000_0000;
 
         const fnCheckModelSplatCount = () => {
-            if (disposed) return;
+            // 切换场景后旧模型的轮询定时器立即停止，避免无意义的后台占用
+            if (disposed || isStale(token)) return;
             // 除非下载失败，否则总是等待继续下载，直到得知模型文件的点数为止
             if (!splatModel || splatModel.status == ModelStatus.Invalid || splatModel.status == ModelStatus.FetchFailed) {
                 return fnResolveModelSplatCount(0);
@@ -404,7 +428,7 @@ export function setupDataManager(events: Events) {
             if (splatModel.modelSplatCount > 0) {
                 fnResolveModelSplatCount(splatModel.modelSplatCount);
                 if (!splatModel.meta.particleMode && splatModel.dataSplatCount) {
-                    setTimeout(() => fire(SplatMeshCycleZoom), 5);
+                    setTimeout(() => !isStale(token) && fire(SplatMeshCycleZoom), 5);
                 } else {
                     setTimeout(fnCheckModelSplatCount, 10); // 没数据可以渲染，继续做以便触发过渡效果
                 }
@@ -469,10 +493,21 @@ export function setupDataManager(events: Events) {
     function dispose() {
         if (disposed) return;
         disposed = true;
-        splatModel?.abortController?.abort();
+        // 主动中断仍在进行的流式下载，释放网络连接与读取循环，避免旧加载继续占用资源
+        try {
+            splatModel?.abortController?.abort();
+        } catch (e) {
+            // 忽略重复中断
+        }
         splatModel = null;
         textWatermarkData = null;
         texture0 = null;
+        smallSceneActivePoints = null;
+        mergeRunning = false;
+        initBoundBox = false;
+        palettesUpdated = false;
+        performanceStart = 0;
+        clearSplatWasmMemory();
     }
 
     on(SplatDataManagerAddModel, (opts: ModelOptions, meta: MetaData) => addModel(opts, meta));

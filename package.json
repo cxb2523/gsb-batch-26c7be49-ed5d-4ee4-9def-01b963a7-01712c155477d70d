@@ -7,7 +7,10 @@
         "build": "tsc && vite build",
         "build-pkg": "tsc && vite build --config vite-pkg.config.ts && node buildPkg.js --before && vite build --config vite-pkg.config.ts && node buildPkg.js --after",
         "preview": "vite preview",
-        "resort-const": "node scripts/resortConst.js"
+        "resort-const": "node scripts/resortConst.js",
+        "test:switch-guard": "node scripts/test-scene-switch-guard.mjs",
+        "test:cdp-switch": "node scripts/cdp-switch-test.mjs",
+        "test:cdp-stability": "node scripts/cdp-stability-test.mjs"
     },
     "dependencies": {
         "@dimforge/rapier3d-compat": "^0.19.3",

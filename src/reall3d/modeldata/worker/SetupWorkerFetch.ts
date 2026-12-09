@@ -64,6 +64,7 @@ export function setupWorkerFetch(events: Events) {
         const url: string = data[WkUrl];
         const fnResolve = mapUrlFn.get(url);
         const warpModel = mapUrlModel.get(url);
+        if (!fnResolve || !warpModel) return; // 已被销毁清理或属于过期请求的迟到消息，直接丢弃
         const status = data[WkFetcherStatus];
         if (status == ModelStatus.FetchDone) {
             warpModel.status = ModelStatus.FetchDone;

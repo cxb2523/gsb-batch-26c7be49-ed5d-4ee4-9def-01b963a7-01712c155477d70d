@@ -91,7 +91,16 @@ export function setupMark(events: Events) {
     on(GetCSS3DRenderer, () => css3DRenderer);
     on(GetCSS2DRenderer, () => css2DRenderer);
     on(RenderCSS2D3D, () => [css3DRenderer, css2DRenderer].forEach(item => item.render(fire(GetScene), fire(GetCamera))));
-    on(OnViewerDispose, () => document.body.removeChild(divMarkWarp), true);
+    on(
+        OnViewerDispose,
+        () => {
+            // 清空标注弱引用缓存与可见状态，避免下一个场景继承旧标注引用或显示状态
+            markMap.clear();
+            splatShowDone = false;
+            document.body.removeChild(divMarkWarp);
+        },
+        true,
+    );
 
     on(GetMarkList, (intersectable = true) => {
         const ary = [];

@@ -29,6 +29,7 @@ import {
     GetScreenshotBase64,
     GetRenderer,
     GetCamera,
+    OnViewerDispose,
 } from '../events/EventConstants';
 import { loadFile } from '../modeldata/loaders/FileLoader';
 import { PLYLoader } from 'three/examples/jsm/Addons.js';
@@ -81,7 +82,17 @@ export function setupViewerUtils(events: Events) {
         return Math.min(rs, 60);
     });
 
-    window.addEventListener('beforeunload', () => fire(ViewerDispose));
+    const onBeforeUnload = () => fire(ViewerDispose);
+    window.addEventListener('beforeunload', onBeforeUnload);
+
+    on(
+        OnViewerDispose,
+        () => {
+            // 移除本次实例注册的 beforeunload 监听，反复切换场景时不得累积
+            window.removeEventListener('beforeunload', onBeforeUnload);
+        },
+        true,
+    );
 
     on(OnLoadAndRenderObj, async (url: string) => {
         fire(Information, { scene: `small (obj)` });

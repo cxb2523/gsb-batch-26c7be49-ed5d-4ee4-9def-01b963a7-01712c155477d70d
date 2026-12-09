@@ -645,3 +645,8 @@ export const ViewerUtilsDispose = i++;
 export const WorkerDispose = i++;
 /** 更新Worker相关参数 */
 export const WorkerUpdateParams = i++;
+
+/** 取当前场景切换世代token */
+export const ViewerGetCurrentSwitchToken = i++;
+/** 判断给定场景切换token是否已过期（旧场景未决异步结果作废用） */
+export const ViewerIsSwitchTokenStale = i++;

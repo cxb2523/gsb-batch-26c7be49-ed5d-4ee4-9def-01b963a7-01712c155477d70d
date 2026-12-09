@@ -91,6 +91,8 @@ export async function loadSplat(model: SplatModel) {
             }
 
             const fnParseSplat = async () => {
+                // 下载已被场景切换中断时停止后续分片解析，释放 CPU 与内存
+                if (model.abortController.signal.aborted) return resolve(leave);
                 if (cntSplat > MaxProcessCnt) {
                     const data: Uint8Array = await parseSplatToTexdata(value, MaxProcessCnt);
                     setSplatData(model, data);

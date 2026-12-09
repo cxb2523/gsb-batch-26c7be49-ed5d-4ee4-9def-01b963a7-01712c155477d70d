@@ -105,6 +105,8 @@ import {
     IsMotionDegrade,
     GetGpuInfo,
     GetRenderer,
+    ViewerGetCurrentSwitchToken,
+    ViewerIsSwitchTokenStale,
 } from '../../events/EventConstants';
 import { SplatMeshOptions, TransitionEffects } from './SplatMeshOptions';
 import {
@@ -367,7 +369,11 @@ export function setupSplatMesh(events: Events) {
 
         let isLastEmpty: boolean = false;
         let lastLayer = 0;
+        // 材质创建于某个场景切换世代；世代变更后所有在途纹理上传一律作废
+        const materialSwitchToken: number = fire(ViewerGetCurrentSwitchToken) || 0;
+        const isStale = (): boolean => disposed || !!fire(ViewerIsSwitchTokenStale, materialSwitchToken);
         on(SplatUpdateSglTexture, async (texture: SplatTexdata) => {
+            if (isStale()) return;
             if (isLastEmpty && !texture.renderSplatCount) return; // 小场景，不要重复提交空数据
             isLastEmpty = !texture.renderSplatCount;
 
@@ -377,8 +383,9 @@ export function setupSplatMesh(events: Events) {
 
             const maxLayer = Math.min(Math.ceil((texture.visibleSplatCount * 32) / (texwidth * texheightary * 16)), texdepth);
             for (let i = lastLayer; i < maxLayer; i++) {
-                // await sleep(Math.min(i, 20));
+                // await sleep(10);
                 await sleep(10);
+                if (isStale()) return; // 切换场景后立即停止，旧数据不得再写入新场景纹理
                 await new Promise<void>(resolve => {
                     dataTexture.addLayerUpdate(i);
                     dataTexture.onUpdate = () => resolve();
@@ -386,6 +393,7 @@ export function setupSplatMesh(events: Events) {
                 });
                 lastLayer = i;
             }
+            if (isStale()) return;
 
             texture.textureReady = true;
             texture.textureReadyTime = Date.now();
@@ -395,6 +403,7 @@ export function setupSplatMesh(events: Events) {
         });
 
         on(SplatUpdateDblTexture, async (texture: SplatTexdata) => {
+            if (isStale()) return;
             const dataArray = texture.texdata;
             texture.texdata = null;
             const dataTexture = texture.index ? dataTexture1 : dataTexture0;
@@ -403,12 +412,14 @@ export function setupSplatMesh(events: Events) {
             const maxLayer = Math.ceil((texture.renderSplatCount * 32) / (texwidth * texheightary * 16));
             for (let i = 0; i < maxLayer; i++) {
                 await sleep(1);
+                if (isStale()) return; // 切换场景后立即停止双缓冲纹理上传
                 await new Promise<void>(resolve => {
                     dataTexture.addLayerUpdate(i);
                     dataTexture.onUpdate = () => resolve();
                     dataTexture.needsUpdate = true;
                 });
             }
+            if (isStale()) return;
 
             fire(NotifyWkA09DblTextureReady, texture);
             fire(NotifyWkA01BackSplatBuffer, dataArray);
@@ -417,9 +428,14 @@ export function setupSplatMesh(events: Events) {
         let cacheDoing = false;
         on(SplatUploadTextureGpuCache, async (splatFile: SplatFile) => {
             if (cacheDoing) return (await sleep(5)) && fire(SplatUploadTextureGpuCache, splatFile);
+            if (isStale()) return; // 已切换场景，取消大场景 GPU 缓存上传
             cacheDoing = true;
 
             await splatCacheManager.uploadSplatFile(splatFile);
+            if (isStale()) {
+                cacheDoing = false;
+                return;
+            }
             splatFile.textureReady = true;
 
             fire(NotifyViewerNeedUpdate);
@@ -427,8 +443,9 @@ export function setupSplatMesh(events: Events) {
         });
 
         on(SplatUpdateSh12Texture, async (datas: Uint8Array[]) => {
-            if (fire(IsBigSceneMode) || !datas || !datas.length) return;
+            if (isStale() || fire(IsBigSceneMode) || !datas || !datas.length) return;
             const dataArray = new Uint32Array(texwidth * (await fire(GetShTexheight, 1, texwidth)) * 4);
+            if (isStale()) return;
             const ui8s = new Uint8Array(dataArray.buffer);
             for (let i = 0, offset = 0; i < datas.length; i++) {
                 ui8s.set(datas[i], offset);
@@ -444,8 +461,9 @@ export function setupSplatMesh(events: Events) {
         });
 
         on(SplatUpdateSh3Texture, async (datas: Uint8Array[]) => {
-            if (fire(IsBigSceneMode) || !datas || !datas.length) return;
+            if (isStale() || fire(IsBigSceneMode) || !datas || !datas.length) return;
             const dataArray = new Uint32Array(texwidth * (await fire(GetShTexheight, 3, texwidth)) * 4);
+            if (isStale()) return;
             const ui8s = new Uint8Array(dataArray.buffer);
             for (let i = 0, offset = 0; i < datas.length; i++) {
                 ui8s.set(datas[i], offset);
@@ -461,15 +479,15 @@ export function setupSplatMesh(events: Events) {
         });
 
         on(SplatUpdateShPalettesTexture, async (ui8s: Uint8Array) => {
-            if (!ui8s || !ui8s.length) return;
+            if (isStale() || !ui8s || !ui8s.length) return;
 
             const height = 1024;
             const dataShPalettes = new Uint8Array(PalettesWidth * height * 4);
             dataShPalettes.fill(128);
             dataShPalettes.set(ui8s);
             const dataTexture = new DataTexture(dataShPalettes, PalettesWidth, height, RGBAIntegerFormat, UnsignedByteType);
-            dataTextureShPalettes.internalFormat = 'RGBA8UI';
-            dataTexture.onUpdate = () => fire(SplatUpdateShPalettesReady);
+            dataTexture.internalFormat = 'RGBA8UI';
+            dataTexture.onUpdate = () => !isStale() && fire(SplatUpdateShPalettesReady);
             dataTexture.needsUpdate = true;
             material.uniforms[VarShPalettes].value = dataTexture;
             dataTextureShPalettes?.dispose();
@@ -874,6 +892,7 @@ export function setupSplatMesh(events: Events) {
 
     const sortWorker: Worker = fire(GetSortWorker);
     sortWorker.onmessage = e => {
+        if (disposed) return; // 销毁/切换后丢弃排序 Worker 的迟到消息，防止旧排序结果写入新场景索引缓冲
         const data: any = e.data;
         if (data[WkA90DepthIndex]) {
             bucketBits = data[WkBucketBits];

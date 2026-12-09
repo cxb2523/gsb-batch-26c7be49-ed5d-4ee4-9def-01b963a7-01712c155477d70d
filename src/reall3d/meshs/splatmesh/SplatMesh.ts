@@ -240,6 +240,8 @@ export class SplatMesh extends Mesh {
         that.events.on(GetRenderQualityLevel, () => meta.qualityLevel || QualityLevels.Default5);
 
         that.meta = meta;
+        // 释放上一个模型可能持有的解说音频，避免反复加载时累积
+        that.audioText?.dispose();
         const atOpts: AudioTextOptions = { autoPlay: meta.audio?.autoPlay, mp3: meta.audio?.mp3, textDurations: meta.audio?.textDurations };
         if (meta.audio?.position) {
             atOpts.event = that.events;

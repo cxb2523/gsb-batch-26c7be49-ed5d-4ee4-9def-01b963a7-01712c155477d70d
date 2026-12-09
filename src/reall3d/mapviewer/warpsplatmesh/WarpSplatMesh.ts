@@ -39,6 +39,7 @@ export class WarpSplatMesh extends Mesh {
         fetch(sceneUrl, { mode: 'cors', credentials: 'omit', cache: 'reload' })
             .then(response => (!response.ok ? {} : response.json()))
             .then((meta: MetaData) => {
+                if (that.disposed) return; // 地图场景切换后迟到的元数据直接丢弃
                 const matrix = new Matrix4();
                 if (meta.transform) {
                     matrix.fromArray(meta.transform);
@@ -118,6 +119,7 @@ export class WarpSplatMesh extends Mesh {
         css3dTag.dispose = () => tagWarp.removeEventListener('wheel', onMouseWheel);
 
         that.onBeforeRender = () => {
+            if (that.disposed) return;
             tween?.update();
 
             const MinDistance = isMobile ? 60 : 30;
@@ -164,6 +166,8 @@ export class WarpSplatMesh extends Mesh {
         that.onAfterRender = () => {
             if (that.splatMesh && (!that.active || Date.now() - that.lastActiveTime > 1 * 60 * 1000)) {
                 setTimeout(() => {
+                    // 延迟销毁期间若整体已销毁则跳过，避免触碰已释放资源
+                    if (that.disposed) return;
                     that.splatMesh?.dispose();
                     that.splatMesh = null;
                 }, 5);

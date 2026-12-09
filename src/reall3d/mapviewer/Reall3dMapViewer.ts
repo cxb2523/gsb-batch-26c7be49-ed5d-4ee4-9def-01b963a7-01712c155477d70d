@@ -70,6 +70,8 @@ export class Reall3dMapViewer extends EventDispatcher<tt.plugin.GLViewerEventMap
     private clock: Clock = new Clock();
     private updateTime: number = 0;
     private disposed: boolean = false;
+    /** 地图场景打开世代；连续打开多个索引文件时，旧文件的迟到结果作废 */
+    private scenesSwitchToken: number = 0;
 
     constructor(options: Reall3dMapViewerOptions = {}) {
         console.info('Reall3dMapViewer', ViewerVersion);
@@ -100,7 +102,7 @@ export class Reall3dMapViewer extends EventDispatcher<tt.plugin.GLViewerEventMap
         that.scene.add(that.tileMap);
         that.container.appendChild(that.renderer.domElement);
 
-        window.addEventListener('resize', that.resize.bind(that));
+        window.addEventListener('resize', that.onWindowResize);
         that.resize();
         that.renderer.setAnimationLoop(that.animate.bind(that));
         isMobile && (that.controls as any)._dollyOut?.(0.7); // 手机适当缩小
@@ -162,9 +164,12 @@ export class Reall3dMapViewer extends EventDispatcher<tt.plugin.GLViewerEventMap
         const fire = (key: number, ...args: any): any => this.events.fire(key, ...args);
 
         const that = this;
+        // 每次打开都作废旧的未决加载：旧索引 fetch 返回后不得再向当前地图添加场景对象
+        const switchToken = ++that.scenesSwitchToken;
         fetch(urlScenesJson, { mode: 'cors', credentials: 'omit', cache: 'reload' })
             .then(response => (!response.ok ? {} : response.json()))
             .then((data: ScenesJsonData) => {
+                if (that.disposed || switchToken !== that.scenesSwitchToken) return; // 已切换到其它地图场景
                 const position = new Vector3().fromArray(data.position || [17000, 30000, -35000]);
                 const lookAt = new Vector3().fromArray(data.lookAt || [17000, 0, -35000]);
                 that.controls.object.position.copy(position);
@@ -192,7 +197,9 @@ export class Reall3dMapViewer extends EventDispatcher<tt.plugin.GLViewerEventMap
                 data.bgAudio && (data.bgAudio = new URL(data.bgAudio, urlScenesJson).href);
                 data.bgAudio && globalEv.fire(PlaytBgAudio, data.bgAudio, true);
 
-                setTimeout(() => !that.disposed && fire(Flying, true), 1000);
+                setTimeout(() => {
+                    if (!that.disposed && switchToken === that.scenesSwitchToken) fire(Flying, true);
+                }, 1000);
             })
             .catch(e => {
                 console.error(e.message);
@@ -207,6 +214,8 @@ export class Reall3dMapViewer extends EventDispatcher<tt.plugin.GLViewerEventMap
         n === 4 && that.events.fire(ClearFlyPosition);
         n === 5 && that.events.fire(FlySavePositions);
     }
+
+    private onWindowResize = (): void => this.resize();
 
     private resize() {
         const that = this;
@@ -247,8 +256,13 @@ export class Reall3dMapViewer extends EventDispatcher<tt.plugin.GLViewerEventMap
         const that = this;
         if (that.disposed) return;
         that.disposed = true;
+        that.scenesSwitchToken++; // 使所有在途的场景加载回调失效
 
         const canvas = that.renderer.domElement;
+
+        // 先停止渲染循环，避免销毁过程中再触发一帧访问已释放资源
+        that.renderer.setAnimationLoop(null);
+        window.removeEventListener('resize', that.onWindowResize);
 
         that.events.fire(OnViewerDispose);
 

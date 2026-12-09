@@ -38,6 +38,8 @@ import {
     OnStartLodShown,
     GetSortType,
     WorkerUpdateParams,
+    ViewerGetCurrentSwitchToken,
+    ViewerIsSwitchTokenStale,
 } from '../../events/EventConstants';
 import {
     WkA10Information,
@@ -92,6 +94,9 @@ export function setupWorkerLod(events: Events) {
     let splatTiles: SplatTiles = null;
     let isFullCache = false;
     let flyOnceDone = false;
+    // 大场景加载所属的切换世代；切换后旧 LOD 的迟到消息与定时器一律丢弃
+    const switchToken: number = fire(ViewerGetCurrentSwitchToken) || 0;
+    const isStale = (): boolean => disposed || !!fire(ViewerIsSwitchTokenStale, switchToken);
 
     const oSetFileKey = new Set<string>();
     const mapCalcLayer = new Map<string, Function>();
@@ -151,7 +156,7 @@ export function setupWorkerLod(events: Events) {
             fire(
                 RunLoopByFrame,
                 () => postWkA01Refresh(),
-                () => !disposed,
+                () => !disposed && !isStale(),
                 20,
             );
         triggerDone = true;
@@ -190,7 +195,7 @@ export function setupWorkerLod(events: Events) {
         if (!flyOnceDone && texture.renderSplatCount > 0) {
             flyOnceDone = true;
             setTimeout(() => {
-                if (disposed) return;
+                if (isStale()) return;
                 const opts: SplatMeshOptions = fire(GetOptions);
                 opts?.viewerEvents?.fire(Flying, true);
                 (fire(GetMeta) as MetaData).showMark !== false && opts.viewerEvents?.fire(MarkUpdateVisible);
@@ -210,7 +215,7 @@ export function setupWorkerLod(events: Events) {
         if (!flyOnceDone && texture.renderSplatCount > 0) {
             flyOnceDone = true;
             setTimeout(() => {
-                if (disposed) return;
+                if (isStale()) return;
                 const opts: SplatMeshOptions = fire(GetOptions);
                 opts.viewerEvents?.fire(Flying, true);
                 (fire(GetMeta) as MetaData).showMark !== false && opts.viewerEvents?.fire(MarkUpdateVisible);
@@ -352,6 +357,7 @@ export function setupWorkerLod(events: Events) {
     let doingRefresh = false;
     async function postWkA01Refresh() {
         if (doingRefresh || disposed) return;
+        if (isStale()) return; // 已切换到新场景，停止旧 LOD 的刷新调度
         doingRefresh = true;
         await texSizeReady;
 
@@ -359,6 +365,10 @@ export function setupWorkerLod(events: Events) {
         await processUploadTextureGpuCache();
         await processCalcTargetLayerGpuCache();
         await processDownload();
+        if (isStale()) {
+            doingRefresh = false;
+            return;
+        }
 
         const viewProjMatrix: number[] = (fire(GetViewProjectionMatrix) as Matrix4)?.toArray();
         const cameraPosition: number[] = (fire(GetCameraPosition) as Vector3)?.toArray();
