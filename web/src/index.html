@@ -130,10 +130,11 @@
       <div class="panel-head pane-head">
         <button type="button" class="text-btn" id="graphics-reset">Reset all</button>
       </div>
-      <p class="hint gfx-intro">The game's own Options, Graphics, here before you play. A change applies at the next Play; in the game you change the
-        same things the same way, and the two stay in step. Saved in this browser.</p>
+      <p class="hint gfx-intro">The game's own Options, Graphics and this panel read and write the same <code>hp2.ini</code>, so the file is the one
+        source of truth. A change here is saved at once and applies the next time the game starts; changes made in the game's menus appear here
+        as soon as the game ends. While the game is running this panel is read-only.</p>
       <div id="graphics-groups"></div>
-      <p class="msg" id="graphics-msg" hidden></p>
+      <p class="msg" id="graphics-msg" role="status" aria-live="polite" hidden></p>
       <div id="blur-wrap" class="gfx-row gfx-page-option">
         <div class="gfx-text">
           <label class="check"><input type="checkbox" id="blur-sides"><span>Blurred bars beside the menus <em class="tag">Experimental</em></span></label>

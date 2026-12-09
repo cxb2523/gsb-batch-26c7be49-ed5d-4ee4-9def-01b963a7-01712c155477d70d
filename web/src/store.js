@@ -49,13 +49,61 @@ export async function lookup(base, parts) {
   return null;
 }
 
+// Write a whole file so that readers never observe a half-written one: the bytes go to a unique temp file in the same directory and
+// are committed with an atomic rename (FileSystemFileHandle.move, OPFS/Chromium). A direct createWritable() truncates the target when it
+// starts and readers can then see an empty or partial file (and get lock errors); the rename switches the name from the old complete
+// file to the new complete one in one step. Where move() is missing (older browsers) or the rename is refused, fall back to a direct
+// writable: the caller's own serialization still orders those writes.
+let writeSeq = 0;
 export async function writeFile(base, parts, data) {
   const dir = await dirAt(base, parts.slice(0, -1), true);
   const name = parts[parts.length - 1];
-  const fh = (await child(dir, name, 'file')) || await dir.getFileHandle(name, { create: true });
-  const w = await fh.createWritable();
-  await w.write(data);
-  await w.close();
+  const tmpName = `.${name}.tmp-${Date.now().toString(36)}-${(writeSeq++).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const tmp = await dir.getFileHandle(tmpName, { create: true });
+  try {
+    const w = await tmp.createWritable();
+    await w.write(data);
+    await w.close();
+    let committed = false;
+    if (typeof tmp.move === 'function') {
+      for (let attempt = 0; attempt < 2 && !committed; attempt++) {
+        try { await tmp.move(dir, name); committed = true; }
+        catch (e) {
+          if (attempt === 0) await new Promise(r => setTimeout(r, 25));     // a transient lock from a reader: try once more
+          else console.warn(`[store] atomic rename of ${name} failed (${e && e.name || e}): writing in place`);
+        }
+      }
+    }
+    if (!committed) {
+      const target = (await child(dir, name, 'file')) || await dir.getFileHandle(name, { create: true });
+      const w2 = await target.createWritable();
+      await w2.write(data);
+      await w2.close();
+    }
+  } finally {
+    await dir.removeEntry(tmpName).catch(() => {});     // after a rename the temp name is already gone: NotFound is expected
+  }
+}
+
+// OPFS can briefly refuse a name lookup or a getFile() while an atomic rename replaces the file (NotFound/NotReadable). A reader that
+// meets one retries with a short backoff: the commit itself is atomic, so every successful read is a complete document. Returns
+// { bytes: Uint8Array, mtime } or null when the path is absent; throws only after the retries are spent.
+const READ_TRANSIENT = new Set(['NotFoundError', 'NotReadableError', 'InvalidStateError', 'AbortError']);
+export async function readFile(base, parts) {
+  let last = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      const h = await lookup(base, parts);
+      if (!h || h.kind !== 'file') return null;
+      const f = await h.handle.getFile();
+      return { bytes: new Uint8Array(await f.arrayBuffer()), mtime: f.lastModified };
+    } catch (e) {
+      last = e;
+      if (!READ_TRANSIENT.has(e.name) || attempt === 5) throw e;
+      await new Promise(r => setTimeout(r, 10 * (attempt + 1)));
+    }
+  }
+  throw last;
 }
 
 // every file under dir: [path, File]

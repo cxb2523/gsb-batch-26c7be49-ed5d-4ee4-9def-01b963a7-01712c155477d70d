@@ -10,7 +10,10 @@ const $ = id => document.getElementById(id);
 const playBtn = $('play');
 const params = new URLSearchParams(location.search);
 const phone = matchMedia('(pointer: coarse)').matches;       // a phone or a tablet: touch controls, full screen on Play
-{ const box = $('blur-sides'); box.checked = prefs.blurSides; box.addEventListener('change', () => setBlurSides(box.checked)); }
+{ const box = $('blur-sides'); box.checked = prefs.blurSides; box.addEventListener('change', () => {
+  if (box.disabled) { box.checked = prefs.blurSides; return; }   // the panel is read-only while the game runs
+  setBlurSides(box.checked);
+}); }
 // the big status ("Loading", "Ready") and the line under it
 function setStatus(head, sub = '', bad = false) {
   $('status').textContent = head;
@@ -105,6 +108,7 @@ let game = null;
 // the game is over (its own Quit, or an error): the start panel again, and Play starts a fresh game (a reload: the process's memory is spent)
 function ended(text, bad = false) {
   playingFor(false);
+  running = false;                          // the page is back at the start: every start-page panel is editable again
   // the game's other threads go on after its main one ends (the one that makes the sound among them): they stop here, and the sound and
   // the picture with them. The file worker stays to finish what it was asked (a save); nothing more comes to it
   for (const w of game?.workers || []) w.terminate();
@@ -119,7 +123,8 @@ function ended(text, bad = false) {
   playBtn.firstChild.textContent = 'Play again ';
   playBtn.dataset.again = '1';
   saves.refresh().catch(() => {});
-  graphics.refresh().catch(() => {});       // the game may have changed its settings in its own menus
+  // the game may have rewritten hp2.ini from its own menus: unlock the Graphics panel and show the file's latest values at once
+  graphics.onGameEnded().catch(e => logLine(`[page] graphics refresh after end: ${e.message}`, 2));
 }
 async function start(module) {
   const memory = new WebAssembly.Memory({ initial: MEM_INITIAL, maximum: MEM_MAX, shared: true });
@@ -304,10 +309,18 @@ async function play() {
   if (playBtn.disabled) return;
   playBtn.disabled = true;
   running = true;
+  graphics.setBusy(true);             // the Graphics panel (and its hint) is read-only from this click until ended()
   gameData.stop();                    // what was preloaded is kept; the rest comes on the next Preload
   try {
-    const [module, { v }] = await Promise.all([modulePromise, newer(2500)]);
-    if (!module) return;
+    // Drain every panel edit into hp2.ini before the game's I/O worker is created: the game's first settings read then sees the new
+    // values, and it can never race a panel write (commits are atomic temp+rename in store.js anyway).
+    const [module, { v }] = await Promise.all([modulePromise, newer(2500), graphics.flush()]);
+    if (!module) {
+      running = false;
+      graphics.setBusy(false);
+      playBtn.disabled = false;
+      return;
+    }
     if (v && reloadFor(v, true)) return;     // a newer version: the page again with it, and the game straight away
     $('start').hidden = true;
     $('stage').hidden = false;
@@ -331,6 +344,7 @@ async function play() {
     setStatus('Problem', err.message, true);
     playBtn.disabled = false;
     running = false;
+    graphics.setBusy(false);
   }
 }
 playBtn.addEventListener('click', play);

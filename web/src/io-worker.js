@@ -8,7 +8,7 @@
 //   /...        everything else: the save folder, in this browser (store.js, save/): hp2.ini, saves/. A file opened for writing is held
 //               whole here and written back when it is closed (or synced, or every two seconds while it changes)
 import { E, Op, opName, RPC_BYTES, RPC_DONE, RPC_I32, RPC_I64_BYTE, RPC_POSTED, CTL_IO_BELL } from './proto.js';
-import { PART, dirAt, gameRoot, lookup, partName, readGameIndex, saveRoot, writeFile } from './store.js';
+import { PART, dirAt, gameRoot, lookup, partName, readGameIndex, readFile, saveRoot, writeFile } from './store.js';
 import { fetchRange } from './net.js';
 
 let memory, ctl, rpcI32, rpcI64, slots = 0;
@@ -76,16 +76,26 @@ const realData = p => { const n = dataNode(p); return n && n.realPath ? n.realPa
 
 // ---- the save folder, in this browser --------------------------------------------------------------------------------------------
 const parts = p => p.split('/').filter(Boolean);
+// the save folder is replaced atomically (temp + rename, store.writeFile); a read can meet a transient OPFS lock/not-found while that
+// rename lands, so readFile retries. The game's startup read of hp2.ini therefore always gets a complete document (or a clear error).
 async function sStat(p) {
-  const h = await lookup(saveDir, parts(p));
-  if (!h) return null;
-  if (h.kind === 'dir') return { d: 1, s: 0 };
-  const f = await h.handle.getFile();
-  return { d: 0, s: f.size, m: f.lastModified };
+  const ps = parts(p);
+  for (let attempt = 0;; attempt++) {
+    try {
+      const h = await lookup(saveDir, ps);
+      if (!h) return null;
+      if (h.kind === 'dir') return { d: 1, s: 0 };
+      const f = await h.handle.getFile();
+      return { d: 0, s: f.size, m: f.lastModified };
+    } catch (e) {
+      if (!['NotFoundError', 'NotReadableError', 'InvalidStateError'].includes(e.name) || attempt === 5) throw e;
+      await new Promise(r => setTimeout(r, 10 * (attempt + 1)));
+    }
+  }
 }
 async function sRead(p) {
-  const h = await lookup(saveDir, parts(p));
-  return h && h.kind === 'file' ? new Uint8Array(await (await h.handle.getFile()).arrayBuffer()) : null;
+  const got = await readFile(saveDir, parts(p));
+  return got ? got.bytes : null;
 }
 // one write at a time per file: the two-second flush and a close can meet
 const writing = new Map();

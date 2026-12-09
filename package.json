@@ -1,0 +1,9 @@
+{
+  "name": "nfshp2-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Need for Speed: Hot Pursuit 2 in the browser (fan project). No runtime dependencies.",
+  "scripts": {
+    "test": "node --test tests/ini.test.mjs tests/settings.test.mjs"
+  }
+}

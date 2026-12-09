@@ -173,6 +173,12 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 .profiles .hint { margin: 0; }
 .msg { margin: 12px 0 0; font-size: 14px; }
 .msg.bad { color: var(--bad); }
+.msg.info { color: var(--chrome); background: var(--well); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+.msg.info::before { content: "\1F512"; margin-right: 8px; }   /* the panel is locked while the game runs */
+.text-btn:disabled { opacity: .45; cursor: not-allowed; }
+#blur-sides:disabled { opacity: .5; cursor: not-allowed; }
+.gfx-intro code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .92em; color: var(--chrome); background: var(--well);
+  border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
 .data-text { margin: 12px 0 0; font-variant-numeric: tabular-nums; }
 .prose p { margin: 0 0 12px; }
 .prose p:last-child { margin-bottom: 0; }
