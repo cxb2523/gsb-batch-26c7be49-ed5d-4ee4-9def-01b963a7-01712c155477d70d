@@ -19,6 +19,10 @@ import type {
 export const SAVE_VERSION = 1;
 export const BACKUP_KIND = "wa2web-backup" as const;
 export const BACKUP_VERSION = 1;
+/** Maximum backlog entries retained on a save. Both the live reader
+ * (`pushLog`) and save validation clamp to this so an imported hand-edited or
+ * legacy file cannot force unbounded growth across repeated loads. */
+export const LOG_CAP = 500;
 export const SLOTS_PER_PAGE = 10;
 export const SLOT_PAGES = 10;
 export const SLOT_COUNT = SLOTS_PER_PAGE * SLOT_PAGES;
@@ -284,6 +288,10 @@ export function validateSave(raw: unknown): SaveData {
         return entry;
       })
     : [];
+  // Keep only the newest LOG_CAP entries: the backlog is a ring buffer at
+  // runtime, so a larger imported/legacy array is trimmed rather than carried
+  // (and re-serialized on every autosave) for the rest of the playthrough.
+  if (data.log.length > LOG_CAP) data.log = data.log.slice(data.log.length - LOG_CAP);
   if (data.lastLogged !== undefined && typeof data.lastLogged !== "string") {
     throw new Error("bad lastLogged");
   }

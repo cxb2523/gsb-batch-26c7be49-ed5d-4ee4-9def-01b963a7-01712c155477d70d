@@ -265,7 +265,7 @@ function handleBackupRestored(
   }
   if (!save.visited.includes(save.position.script)) save.visited.push(save.position.script);
   applyProfileToRun(save, profile);
-  if (!save.flags.cfg || save.flags.cfg.script !== save.position.script) {
+  if (!router.hasLiveCfgState(save.flags)) {
     save.position = router.seek(save.position, save.flags, save.picks);
   }
   save.position = skipLatches(router, save.position, save.flags, recordRunEnding);
@@ -484,7 +484,7 @@ async function boot(): Promise<void> {
   if (scr && ["flow", "guide", "settings", "saves", "special", "extras", "log"].includes(scr)) {
     screen = scr as Screen;
   }
-  if (!save.flags.cfg || save.flags.cfg.script !== save.position.script) {
+  if (!router.hasLiveCfgState(save.flags)) {
     save.position = router.seek(save.position, save.flags, save.picks);
   }
   save.position = skipLatches(router, save.position, save.flags, recordRunEnding);
@@ -748,7 +748,7 @@ function loadSaveIntoGame(next: SaveData): void {
   // pre-detour snapshot over it.
   endReplayAutosaveGuard(false);
   save = next;
-  if (!save.flags.cfg || save.flags.cfg.script !== save.position.script) {
+  if (!router.hasLiveCfgState(save.flags)) {
     save.position = router.seek(save.position, save.flags, save.picks);
   }
   save.position = skipLatches(router, save.position, save.flags, recordRunEnding);

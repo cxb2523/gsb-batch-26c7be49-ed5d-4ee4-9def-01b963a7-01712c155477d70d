@@ -294,6 +294,22 @@ function currentOp(cfg: CfgData, state: CfgRuntimeState): CfgOp | null {
   return ops[top.idx] ?? null;
 }
 
+/** Whether a saved/runtime CFG state still resolves against this cfg.
+ *
+ * A save can outlive a pack rebuild (or be hand-imported): the script id may
+ * still exist while its entry id, pcStack path or op indices no longer line
+ * up. Treating such a state as live made `stepCfg` drain an empty pcStack and
+ * report a false "ended", stranding the player on the title. Callers re-seek
+ * to reconstruct a fresh state instead of trusting the stale one. */
+export function isCfgStateResolvable(cfg: CfgData, state: CfgRuntimeState | undefined): boolean {
+  if (!state) return false;
+  if (!cfg.scripts[state.script]?.[state.entry]) return false;
+  const top = state.pcStack[state.pcStack.length - 1];
+  if (!top) return false;
+  const ops = resolveOps(cfg, state.script, state.entry, top.path);
+  return !!ops && top.idx >= 0 && top.idx <= ops.length;
+}
+
 function findChoiceInOps(ops: CfgOp[], ev: number): Extract<CfgOp, { t: "choice" }> | null {
   for (const op of ops) {
     if (op.t === "choice" && op.ev === ev) return op;
@@ -361,6 +377,26 @@ function unconditionallyExitsScript(ops: CfgOp[]): boolean {
   return false;
 }
 
+/** Look up a recorded choice pick without depending on key punctuation.
+ *
+ * Run saves and native imports store flow node ids (`"2003-242"`, dash),
+ * while the debug/deep-link path and older code can produce positional keys
+ * (`"2003:242"`, colon). A seek must reconstruct the same already-decided
+ * choice from either spelling; otherwise a load past the choice loses the
+ * decision and replaying the script falls onto a different branch. */
+export function lookupPick(
+  picks: Record<string, number> | undefined,
+  script: string,
+  event: number,
+): number | undefined {
+  if (!picks) return undefined;
+  const dash = picks[`${script}-${event}`];
+  if (typeof dash === "number" && dash >= 1) return dash;
+  const colon = picks[`${script}:${event}`];
+  if (typeof colon === "number" && colon >= 1) return colon;
+  return undefined;
+}
+
 function inferChoiceValue(
   ops: CfgOp[],
   choiceIdxInOps: number,
@@ -370,9 +406,7 @@ function inferChoiceValue(
   g: number[],
   picks?: Record<string, number>,
 ): number | null {
-  const keyColon = `${script}:${choiceOp.ev}`;
-  const keyDash = `${script}-${choiceOp.ev}`;
-  const fromPicks = picks?.[keyDash] ?? picks?.[keyColon];
+  const fromPicks = lookupPick(picks, script, choiceOp.ev);
   if (typeof fromPicks === "number" && fromPicks >= 1) return fromPicks;
 
   if (choiceOp.into?.t === "L") {
@@ -792,7 +826,7 @@ export function stepCfg(
   flags: Flags,
   opts: CfgExecOptions = {},
 ): CfgStepResult {
-  if (!flags.cfg || flags.cfg.script !== pos.script) {
+  if (!flags.cfg || flags.cfg.script !== pos.script || !isCfgStateResolvable(cfg, flags.cfg)) {
     const landed = seekCfg(cfg, pos, flags, opts);
     if (landed.script !== pos.script || landed.event !== pos.event) {
       return { pos: landed, ended: false, unlockedEndings: [] };
@@ -821,7 +855,9 @@ export function pickCfg(
   opts: CfgExecOptions = {},
 ): CfgPickResult {
   let state = flags.cfg;
-  let cur = state && state.script === pos.script ? currentOp(cfg, state) : null;
+  let cur = state && state.script === pos.script && isCfgStateResolvable(cfg, state)
+    ? currentOp(cfg, state)
+    : null;
   if (!cur || cur.t !== "choice" || cur.ev !== pos.event) {
     seekCfg(cfg, pos, flags, opts);
     state = flags.cfg;

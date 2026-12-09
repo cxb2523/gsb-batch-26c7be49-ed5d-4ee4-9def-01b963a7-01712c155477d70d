@@ -25,6 +25,7 @@ import {
   type CfgExecOptions,
   choiceOptionsAt,
   getGameFlag,
+  isCfgStateResolvable,
   pickCfg,
   seekCfg,
   stepCfg,
@@ -236,6 +237,19 @@ export class Router {
     const sc = this.scripts.get(pos.script);
     if (!sc || pos.event < 0 || pos.event >= sc.events.length) return null;
     return sc.events[pos.event];
+  }
+
+  /** Whether the loaded flags carry a live CFG runtime for this script.
+   *
+   * False means the next step must re-seek: there is no cfg state, it belongs
+   * to another script, or it cannot resolve against the current pack (a save
+   * that outlived a rebuild). Load paths call this instead of comparing the
+   * script id alone, which let a same-script but unresolvable state survive
+   * one bad paint before `stepCfg` rebuilt it. */
+  hasLiveCfgState(flags: Flags): boolean {
+    if (!this.cfg) return false;
+    const state = flags.cfg;
+    return !!state && isCfgStateResolvable(this.cfg, state);
   }
 
   /** Synchronize CFG VM runtime state (`flags.cfg`) to a loaded/jumped position. */

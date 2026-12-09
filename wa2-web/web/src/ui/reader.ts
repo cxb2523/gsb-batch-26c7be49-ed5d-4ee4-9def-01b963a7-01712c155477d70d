@@ -6,7 +6,7 @@ import { isEventInExecutedRanges } from "../engine/cfg-vm";
 import { Router, chapterOfScript } from "../engine/router";
 import { displayDate, plainText, renderText, spanize } from "../engine/text";
 import type { BgmData, BnrData, CaptionData, Flags, Position, SaveData, ScenarioEvent } from "../engine/types";
-import { getBrowserStorage, storageKey, writeAutosave } from "../engine/save";
+import { getBrowserStorage, LOG_CAP, storageKey, writeAutosave } from "../engine/save";
 import { newWheelState, normalizeWheelDelta, wheelDirectionGesture, type WheelState } from "../engine/wheel";
 import { moviePlaying, openMovie, preloadMovieAhead } from "./movie";
 import { applyShake, clearShake, disposeWeather, hideCalendar, mountWeather, pauseWeather, resolveCalendar, resolveShakeCue, resolveWeather, setWeatherLive, showCalendar } from "./weather";
@@ -1638,7 +1638,7 @@ export function pushLog(router: Router, save: SaveData): void {
         text,
         at: { script: save.position.script, event: save.position.event },
       });
-      if (save.log.length > 500) save.log.shift();
+      if (save.log.length > LOG_CAP) save.log.shift();
     }
   }
 }
