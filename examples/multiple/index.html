@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vivarium demo - Coral Growth</title>
+  </head>
+  <body>
+    <div class="flex justify-center">
+      <div class="relative p-4 pb-16! sm:p-0 sm:py-8 flex flex-col gap-6 w-full sm:w-140">
+        <div class="flex flex-row gap-2 sm:gap-4 justify-between items-center w-full">
+          <div class="flex flex-row gap-2 items-center">
+            <a class="btn btn-soft btn-square btn-sm" href="/"
+              ><svg
+                xmlns="http://www.w3.org/2000/svg"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="m12 19-7-7 7-7" />
+                <path d="M19 12H5" /></svg
+            ></a>
+            <h1 class="text-2xl font-bold">Coral Growth</h1>
+          </div>
+          <a
+            class="btn btn-soft btn-accent btn-sm"
+            href="https://github.com/WonderYard/vivarium/blob/develop/examples/src/multiple.ts"
+          >
+            Source
+          </a>
+        </div>
+
+        <p class="text-sm opacity-70">
+          Four simulations, one automaton, one starting grid. Each simulation draws its own random
+          numbers, so the same starting configuration ends up growing differently in every world.
+          Pausing one doesn't affect the others.
+        </p>
+
+        <div class="grid grid-cols-2 gap-2 w-full">
+          <div data-world class="card image-full shadow-sm border border-base-300">
+            <figure class="aspect-square">
+              <canvas class="w-full"></canvas>
+            </figure>
+            <button class="btn btn-soft btn-accent btn-xs absolute right-0 bottom-0 m-2">
+              Pause
+            </button>
+          </div>
+          <div data-world class="card image-full shadow-sm border border-base-300">
+            <figure class="aspect-square">
+              <canvas class="w-full"></canvas>
+            </figure>
+            <button class="btn btn-soft btn-accent btn-xs absolute right-0 bottom-0 m-2">
+              Pause
+            </button>
+          </div>
+          <div data-world class="card image-full shadow-sm border border-base-300">
+            <figure class="aspect-square">
+              <canvas class="w-full"></canvas>
+            </figure>
+            <button class="btn btn-soft btn-accent btn-xs absolute right-0 bottom-0 m-2">
+              Pause
+            </button>
+          </div>
+          <div data-world class="card image-full shadow-sm border border-base-300">
+            <figure class="aspect-square">
+              <canvas class="w-full"></canvas>
+            </figure>
+            <button class="btn btn-soft btn-accent btn-xs absolute right-0 bottom-0 m-2">
+              Pause
+            </button>
+          </div>
+        </div>
+
+        <button class="btn btn-soft btn-accent btn-sm self-end" onclick="window.location.reload()">
+          Restart
+        </button>
+
+        <div
+          class="mockup-code w-full bg-linear-to-b from-base-200 to-base-100 rounded-b-none text-base-content before:hidden"
+        >
+          <pre data-prefix="1"><code>const sea = element("sea", "darkblue")</code></pre>
+          <pre data-prefix="2"><code>const coral = element("coral", "coral")</code></pre>
+          <pre data-prefix="3"><code>const growth = element("growth", "yellow")</code></pre>
+          <pre data-prefix="4"><code>const bubble = element("bubble", "blue")</code></pre>
+          <pre data-prefix="5"><code>const rising = element("rising", "blue")</code></pre>
+          <pre data-prefix="6"></pre>
+          <pre data-prefix="7"><code>sea.to(bubble).is(BOTTOM, rising)</code></pre>
+          <pre data-prefix="8"><code>sea.to(growth)</code></pre>
+          <pre data-prefix="9"><code>  .is(BOTTOM, growth)</code></pre>
+          <pre data-prefix="10"><code>  .chance(50, 100)</code></pre>
+          <pre data-prefix="11"><code>  .accept("all")</code></pre>
+          <pre data-prefix="12"><code>sea.to(growth)</code></pre>
+          <pre data-prefix="13"><code>  .count(growth, 1)</code></pre>
+          <pre data-prefix="14"><code>  .chance(42, 100)</code></pre>
+          <pre data-prefix="15"><code>  .accept("all")</code></pre>
+          <pre data-prefix="16"><code>sea.to(bubble).chance(1, 5000)</code></pre>
+          <pre data-prefix="17"></pre>
+          <pre data-prefix="18"><code>bubble.to(sea).chance(1, 200)</code></pre>
+          <pre data-prefix="19"><code>bubble.to(rising).chance(4, 7)</code></pre>
+          <pre data-prefix="20"></pre>
+          <pre data-prefix="21"><code>rising.to(sea).is(TOP, sea)</code></pre>
+          <pre data-prefix="22"><code>rising.to(sea).is(TOP, coral)</code></pre>
+          <pre data-prefix="23"><code>rising.to(sea)</code></pre>
+          <pre data-prefix="24"><code>  .is(TOP, bubble)</code></pre>
+          <pre data-prefix="25"><code>  .is(TOP, rising)</code></pre>
+          <pre data-prefix="26"><code>  .accept("any")</code></pre>
+          <pre data-prefix="27"><code>rising.to(sea).is(TOP, TOP).accept("none")</code></pre>
+          <pre data-prefix="28"><code>rising.to(bubble)</code></pre>
+          <pre data-prefix="29"></pre>
+          <pre data-prefix="30"><code>growth.to(coral)</code></pre>
+          <pre data-prefix="31"><code>coral.to(growth).count(coral, 0).chance(1, 500)</code></pre>
+          <pre data-prefix="32"></pre>
+          <pre data-prefix="33"><code>const coralGrowth = create()</code></pre>
+          <pre data-prefix="34"></pre>
+          <pre data-prefix="35"><code>for (const canvas of canvases) {</code></pre>
+          <pre
+            data-prefix="36"
+          ><code>  await setup({ canvas, automaton: coralGrowth, initialGrid })</code></pre>
+          <pre data-prefix="37"><code>}</code></pre>
+        </div>
+        <a class="btn btn-accent self-center" href="https://vivarium.orangenote.dev">
+          Read the docs
+        </a>
+        <div
+          class="fixed bg-base-100 pb-4 flex flex-col items-center w-full sm:max-w-140 left-0 sm:left-auto bottom-0 shadow-[0_-1rem_1rem_0] shadow-base-100"
+        >
+          <div class="divider mt-0 mb-0"></div>
+          <code class="text-xs">@wonderyard/vivarium</code>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/multiple.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,110 @@
+---
+title: Foundations
+description: Your first steps in creating something unique and a little bit magical.
+sidebar:
+  order: 10
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+To those who are not familiar with cellular automata, here's a guide to introduce you to Vivarium. For now just know that a vivarium is an abstraction we created to describe cellular automata in a way that is easy and fun to learn for those who wouldn't know exactly where to start.
+
+## Vivarium
+
+<Aside type="tip" icon="open-book" title="A place for living things">
+  A vivarium (Latin for "place of life") is an enclosed area with living entities in a simulated
+  environment, designed for observation and study.
+</Aside>
+
+In the digital world, think of a vivarium like a 2d image in motion. The movement happens in steps, each step is a consequence of the previous one. This motion is the result of a simulation driven by a set of rules that are unique to each vivarium. These rules are simple, but can create complex behaviors when combined together, making the image evolve over time. We'll talk about rules in a bit. Now let's define our building blocks.
+
+## Elements
+
+An element is an abstract way to represent anything we want to put in our vivarium. Dogs, cats, aliens, trees, sand, electricity, hot air balloons... are all valid elements. It's up to you what an element represents. All is needed is:
+
+- a name — like "alien" — to know what it is (how to distinguish it _logically_ from other elements)
+- a color — like "green" — to know how to draw it on the screen (how to distinguish it _visually_ from other elements)
+
+<Aside type="note" title="Technical note on colors">
+  Vivarium understands all CSS named colors found in [these
+  tables](https://developer.mozilla.org/en-US/docs/Web/CSS/named-color#syntax). In case you want to
+  use colors that don't have a name assigned, you can use the six-value [hexadecimal color
+  syntax](https://developer.mozilla.org/en-US/docs/Web/CSS/hex-color#syntax). For instance, you can
+  write `#FF7A45` to represent a specific shade of orange. The three-value syntax shorthand is also
+  accepted. Vivarium does not represent colors with transparency.
+</Aside>
+
+## Neighborhood
+
+Elements exist in a world we call _the grid_. Every element occupies a _cell_ of the grid, and shares its surroundings with other elements. More often than not, an element is influenced by its neighbors and evolve into another element when the configuration of its neighbors meets certain criteria. We call _neighborhood_ the area of influence of a given element. Anything happening outside the neighborhood can be ignored, while anything that happens inside the neighborhood might have an impact on the element.
+
+By default, the neighborhood of a cell is made of the 8 adjacent (diagonal included) cells surrounding it. In Vivarium, technically speaking, the central cell does not belong to its neighborhood.
+
+<Aside type="note" title="Square for Moore">
+  This type of neighborhood is often called [Moore
+  neighborhood](https://en.wikipedia.org/wiki/Moore_neighborhood). From now on we'll simply call it
+  "square" neighborhood, since it's easier to remember and visualize.
+</Aside>
+
+## Evolution
+
+To understand how a vivarium evolves, let's walk through a single step.
+
+Imagine a tiny 5 by 5 grid. Every cell in the grid holds an element. Let's say we have two elements: "space" (blue) and "alien" (green). Our starting grid is all blue except for one green cell right in the center.
+
+<Aside type="note" title="A controlled study">
+  In this case we want to be in control of what our initial grid looks like, but sometimes we'd like
+  to start with a random configuration and see what might happen each run. That's the default
+  configuration for a new vivarium. However, for the sake of this introduction, we'll keep it simple
+  and use a controlled example, so we can study and predict what's going to happen.
+</Aside>
+
+Now let's apply one rule: "a blue cell becomes green if it has exactly 1 green neighbor."
+
+The simulation processes this in two phases. First, it _counts_: for every cell in the grid, it counts how many green cells are in its neighborhood. The center cell is the only green cell, so only its immediate neighbors will get a count of 1. All other cells, being too far from the center, will get a count of 0.
+
+Then, it _updates_: every cell that got a count of 1 becomes green. The rest stay as they are. After this step, the center cell is still green and all 8 of its neighbors have also turned green — forming a 3x3 green square in the middle of our grid.
+
+Why two separate phases? Because if we updated cells one at a time as we scanned them, earlier updates would affect later counts. A cell might see some neighbors in their "new" state and others still in their "old" state, producing inconsistent results. By separating counting from updating, every cell makes its decision based on the same snapshot of the grid. This guarantees a fair, simultaneous evolution for every cell at every step.
+
+## Rules
+
+A rule describes how a cell should change from one element to another. In its simplest form, a rule says: "every X becomes Y". A rule can also have _conditions_ — checks that must be satisfied before the transition happens.
+
+When a vivarium is evaluated, each cell is checked against the rules of its element, in order. The first rule whose conditions pass is applied. If no rule passes, the cell stays unchanged.
+
+## Conditions
+
+Conditions give rules their power. Without conditions, every cell of a given element would always change in the same way. Conditions let cells react to what is around them.
+
+The most common condition is _counting_: check how many neighbors of a specific type surround the current cell. For example, "a dead cell becomes alive if exactly 3 of its neighbors are alive" is the famous birth rule from [Game of Life](https://en.wikipedia.org/wiki/Conway%27s_Game_of_Life).
+
+Another condition is _checking a specific neighbor_: for example, "a cell becomes sand if the cell above it is sand." This is useful for simulating gravity or flow.
+
+A third condition is _chance_: a probabilistic check. "A tree catches fire with a 1 in 1000 chance." This adds randomness and can create organic-looking patterns.
+
+## Rule priority
+
+When a cell has multiple rules, the order in which they are declared matters. Vivarium evaluates rules from top to bottom and picks the _first_ rule that passes. Once a rule is accepted, no further rules are checked for that cell during that step.
+
+This priority system is what lets you write "default" behaviors. You can place specific conditional rules first, and then a catch-all unconditional rule at the end as a fallback.
+
+## Kinds
+
+A _kind_ is a way to group elements that share something in common. A kind doesn't appear on the grid — it has no color. Instead, elements can _extend_ a kind, meaning they inherit its properties.
+
+Why is this useful? Imagine you have elements like wire, spark, and tail. They are all "conductors." By creating a "conductor" kind and extending it with each of these elements, you can write a single rule that applies to all conductors, rather than writing the same rule three times.
+
+## The grid and wrapping
+
+The grid is a two-dimensional array of cells. Each cell holds one element. When we say "the neighborhood of a cell," we mean the cells that surround it. By default, Vivarium uses a _square_ (Moore) neighborhood: the 8 cells that are directly adjacent, including diagonals.
+
+What happens at the edges of the grid? By default cells at the border of the grid have missing neighbors. Positions that fall outside the grid hold no element at all, like a wall of nothingness that surrounds the world, so they never match anything a rule looks for.
+
+Alternatively we can make the grid wrap around — the top edge connects to the bottom, and the left edge connects to the right. This creates a _toroidal_ surface (think of a donut). This way no cell is ever missing a neighbor.
+
+## Emergence
+
+The most fascinating aspect of cellular automata is _emergence_. Simple rules, applied uniformly to every cell, can produce incredibly complex global behavior. Patterns move, grow, reproduce, and interact — all without any instruction telling them to do so.
+
+Game of Life is a classic example: from just three rules, structures like gliders, oscillators, and even logic gates can emerge. This is what makes cellular automata a powerful tool for creative exploration and learning about complex systems.

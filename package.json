@@ -1,0 +1,60 @@
+{
+  "name": "@wonderyard/vivarium",
+  "version": "3.4.0",
+  "description": "Modern, intuitive, WebGPU-powered toolkit for creating your own cellular automata.",
+  "keywords": [
+    "cellular-automata",
+    "compute",
+    "creative-coding",
+    "game-of-life",
+    "simulation",
+    "webgpu"
+  ],
+  "license": "MIT",
+  "author": "OrangeNote",
+  "repository": "https://github.com/WonderYard/vivarium",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "main": "./dist/main.js",
+  "module": "./dist/main.js",
+  "types": "./dist/main.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/main.d.ts",
+      "import": "./dist/main.js"
+    }
+  },
+  "scripts": {
+    "build": "pnpm lint && vite build",
+    "lint": "oxlint --type-aware --type-check",
+    "lint:fix": "oxlint --fix --type-aware --type-check",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "test": "vitest",
+    "release": "release-it"
+  },
+  "dependencies": {
+    "@typegpu/noise": "0.12.1",
+    "typegpu": "0.12.10"
+  },
+  "devDependencies": {
+    "@release-it/conventional-changelog": "^12.0.2",
+    "@types/node": "catalog:",
+    "@vitest/browser-playwright": "^5.0.3",
+    "@webgpu/types": "catalog:",
+    "eslint-plugin-typegpu": "0.12.1",
+    "glob": "^13.0.6",
+    "oxfmt": "^0.71.0",
+    "oxlint": "^1.86.0",
+    "oxlint-tsgolint": "^7.0.2003",
+    "playwright": "^1.63.0",
+    "release-it": "^21.1.0",
+    "typescript": "catalog:",
+    "unplugin-typegpu": "catalog:",
+    "vite": "catalog:",
+    "vite-plugin-dts": "^5.1.1",
+    "vitest": "^5.0.3"
+  }
+}
