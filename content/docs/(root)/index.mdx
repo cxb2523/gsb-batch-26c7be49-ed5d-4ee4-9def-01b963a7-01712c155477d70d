@@ -1,0 +1,64 @@
+---
+title: "Introduction"
+description: "GPU-powered shader components for React. Built on vgpu and TypeGPU, works with the shadcn CLI."
+---
+
+**shadercn** provides beautiful, customizable GPU shader effects as React components. Built on [vgpu](https://vgpu.labs.vercel.dev/) and [TypeGPU](https://typegpu.com/), and designed to work seamlessly with the [shadcn CLI](https://ui.shadcn.com).
+
+## Philosophy
+
+shadercn follows the shadcn model for shader effects: copy-paste components you can own, with zero lock-in and sensible defaults that work immediately.
+
+Shader effects are often treated as one-off snippets — scattered across forums, hardcoded with magic numbers, and difficult to compose. shadercn takes a different approach. Each shader is a typed React component with exposed props, runs on the GPU via WebGPU, and drops into any React framework.
+
+The goal is simple: make GPU-accelerated visuals feel like the rest of your stack — composable, themeable, and easy to customize.
+
+## Why shadercn?
+
+Most shader setups are either too low-level or too opinionated. shadercn is built for teams that want to ship quickly without giving up control:
+
+- **Own Your Code:** Copy the components into your project and customize everything.
+- **Start Fast:** Run one command and render your first shader with production-ready defaults.
+- **GPU-Powered:** Runs on the GPU via WebGPU for smooth 60fps performance.
+
+## Features
+
+<div className="not-prose grid gap-4 sm:grid-cols-2 mt-4">
+  <FeatureCard
+    icon={ZapIcon}
+    title="Zero Config"
+    description="Works out of the box with sensible defaults and WebGPU runtime."
+  />
+  <FeatureCard
+    icon={PaletteIcon}
+    title="Theme Aware"
+    description="Every visual parameter is exposed as a prop for full customization."
+  />
+  <FeatureCard
+    icon={LayoutGridIcon}
+    title="Composable"
+    description="Build hero sections, backgrounds, and effects from small declarative components."
+  />
+  <FeatureCard
+    icon={Code2Icon}
+    title="TypeScript"
+    description="Full type safety with typed props for every shader parameter."
+  />
+  <FeatureCard
+    icon={ClipboardCopyIcon}
+    title="Copy & Paste"
+    description="Own your shader code. Install it into your project and customize every detail."
+  />
+  <FeatureCard
+    icon={BlocksIcon}
+    title="shadcn Compatible"
+    description="Uses the shadcn registry format — add components with one command."
+  />
+</div>
+
+import { ZapIcon } from "lucide-react";
+import { PaletteIcon } from "lucide-react";
+import { LayoutGridIcon } from "lucide-react";
+import { Code2Icon } from "lucide-react";
+import { ClipboardCopyIcon } from "lucide-react";
+import { BlocksIcon } from "lucide-react";
