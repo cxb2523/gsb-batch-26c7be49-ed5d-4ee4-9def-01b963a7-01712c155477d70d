@@ -5,30 +5,10 @@ import type { InputManager } from '@xip/input'
 import type { RigidBodyComponent } from '@xip/physics'
 import type { SpriteComponent } from '@xip/renderer'
 import { EngineContext } from '@xip/context'
+import { PlatformerMovement } from './platformerMovement'
+import type { PlatformerInput, PlatformerMovementConfig } from './platformerMovement'
 
-export interface PlatformerControllerOptions {
-  speed?: number
-  jumpForce?: number
-  maxJumps?: number
-  coyoteTime?: number
-  jumpBuffer?: number
-  jumpCooldown?: number
-  /**
-   * Horizontal acceleration when input is held (px/s²).
-   * `Infinity` (default) = instant velocity assignment (legacy behaviour).
-   * Try 800–1600 for smooth, responsive movement.
-   */
-  acceleration?: number
-  /**
-   * Velocity multiplier applied each frame when grounded and no horizontal input.
-   * 0 = instant stop, 1 = no friction. Default 0.6.
-   */
-  groundFriction?: number
-  /**
-   * Velocity multiplier applied each frame when airborne and no horizontal input.
-   * 0 = instant stop, 1 = full air control. Default 0.92.
-   */
-  airFriction?: number
+export interface PlatformerControllerOptions extends PlatformerMovementConfig {
   /** Gamepad index to read (default 0). Set to -1 to disable gamepad input. */
   gamepadIndex?: number
   /** Dead zone for gamepad analog stick axes (default 0.2). */
@@ -40,112 +20,91 @@ export interface PlatformerControllerOptions {
   }
 }
 
-interface ControllerState {
-  coyoteTimer: number
-  jumpBuffer: number
-  jumpCooldown: number
-  jumpsLeft: number
-  prevGpJump: boolean
-}
-
 function normalizeKeys(val: string | string[] | undefined, defaults: string[]): string[] {
   if (!val) return defaults
   return Array.isArray(val) ? val : [val]
 }
 
+function anyDown(keys: string[], input: InputManager): boolean {
+  for (let i = 0; i < keys.length; i++) {
+    if (input.isDown(keys[i])) return true
+  }
+  return false
+}
+
+function anyPressed(keys: string[], input: InputManager): boolean {
+  for (let i = 0; i < keys.length; i++) {
+    if (input.isPressed(keys[i])) return true
+  }
+  return false
+}
+
+/**
+ * Platformer character controller.
+ *
+ * All jump timing (coyote time, input buffering, jump budget/ground latch) and
+ * acceleration/friction physics live in {@link PlatformerMovement}; this hook
+ * only translates engine input into a per-tick {@link PlatformerInput} and
+ * writes the result onto the entity's `RigidBody`.
+ *
+ * The update closure allocates nothing per tick: binding arrays and the input
+ * snapshot are created once on mount, and the movement state is fully reset
+ * when the component unmounts or remounts.
+ */
 export function usePlatformerController(entityId: EntityId, opts: PlatformerControllerOptions = {}): void {
   const engine = useContext(EngineContext)!
 
-  const {
-    speed = 200,
-    jumpForce = -500,
-    maxJumps = 1,
-    coyoteTime = 0.08,
-    jumpBuffer = 0.08,
-    jumpCooldown = 0.18,
-    acceleration = Infinity,
-    groundFriction = 0.6,
-    airFriction = 0.92,
-    gamepadIndex = 0,
-    gamepadDeadZone = 0.2,
-    bindings,
-  } = opts
+  const { gamepadIndex = 0, gamepadDeadZone = 0.2, bindings, ...movementConfig } = opts
 
   const leftKeys = normalizeKeys(bindings?.left, ['ArrowLeft', 'KeyA', 'a'])
   const rightKeys = normalizeKeys(bindings?.right, ['ArrowRight', 'KeyD', 'd'])
   const jumpKeys = normalizeKeys(bindings?.jump, ['Space', 'ArrowUp', 'KeyW', 'w'])
 
   useEffect(() => {
-    const state: ControllerState = {
-      coyoteTimer: 0,
-      jumpBuffer: 0,
-      jumpCooldown: 0,
-      jumpsLeft: maxJumps,
-      prevGpJump: false,
-    }
+    const movement = new PlatformerMovement(movementConfig)
+    // Reused every tick — the movement only reads it, so no per-frame object.
+    const frameInput: PlatformerInput = { moveX: 0, jumpDown: false, jumpPressed: false }
+    let prevGpJump = false
 
     const updateFn = (id: EntityId, world: ECSWorld, input: InputManager, dt: number) => {
       if (!world.hasEntity(id)) return
       const rb = world.getComponent<RigidBodyComponent>(id, 'RigidBody')
       if (!rb) return
 
-      // Gamepad input
+      // ── Gather input (gamepad + keyboard) ───────────────────────────────
       const gp = gamepadIndex >= 0 ? (navigator.getGamepads?.()[gamepadIndex] ?? null) : null
       const gpAxis = gp?.axes[0] ?? 0
       const gpLeft = gpAxis < -gamepadDeadZone || (gp?.buttons[14]?.pressed ?? false)
       const gpRight = gpAxis > gamepadDeadZone || (gp?.buttons[15]?.pressed ?? false)
       const gpJump = gp?.buttons[0]?.pressed ?? false
-      const gpJumpPressed = gpJump && !state.prevGpJump
-      state.prevGpJump = gpJump
+      const gpJumpPressed = gpJump && !prevGpJump
+      prevGpJump = gpJump
 
-      if (rb.onGround) {
-        state.coyoteTimer = coyoteTime
-        state.jumpsLeft = maxJumps
-      } else state.coyoteTimer = Math.max(0, state.coyoteTimer - dt)
+      const left = anyDown(leftKeys, input) || gpLeft
+      const right = anyDown(rightKeys, input) || gpRight
+      frameInput.moveX = left === right ? 0 : left ? -1 : 1
+      frameInput.jumpDown = anyDown(jumpKeys, input) || gpJump
+      // The movement latches this internally, so an edge spanning multiple
+      // fixed steps still produces exactly one buffered press.
+      frameInput.jumpPressed = anyPressed(jumpKeys, input) || gpJumpPressed
 
-      state.jumpCooldown = Math.max(0, state.jumpCooldown - dt)
+      // ── Run the state machine ───────────────────────────────────────────
+      movement.tick(rb, frameInput, dt)
 
-      const jumpPressed = jumpKeys.some((k) => input.isPressed(k)) || gpJumpPressed
-      const canJumpEarly = state.coyoteTimer > 0 || state.jumpsLeft > 0
-      if (jumpPressed && state.jumpCooldown <= 0 && canJumpEarly) state.jumpBuffer = jumpBuffer
-      else if (!jumpKeys.some((k) => input.isDown(k)) && !gpJump) state.jumpBuffer = Math.max(0, state.jumpBuffer - dt)
-
-      const left = leftKeys.some((k) => input.isDown(k)) || gpLeft
-      const right = rightKeys.some((k) => input.isDown(k)) || gpRight
-      if (left || right) {
-        const targetVx = left ? -speed : speed
-        if (acceleration === Infinity) {
-          rb.vx = targetVx
-        } else {
-          const diff = targetVx - rb.vx
-          const maxDelta = acceleration * dt
-          rb.vx += Math.abs(diff) <= maxDelta ? diff : Math.sign(diff) * maxDelta
-        }
-      } else {
-        rb.vx *= rb.onGround ? groundFriction : airFriction
-      }
-
+      // ── Presentation: face the travel direction ─────────────────────────
       const sprite = world.getComponent<SpriteComponent>(id, 'Sprite')
       if (sprite) {
         if (left) sprite.flipX = true
         if (right) sprite.flipX = false
       }
-
-      const canJump = state.coyoteTimer > 0 || state.jumpsLeft > 0
-      if (state.jumpBuffer > 0 && canJump && state.jumpCooldown <= 0) {
-        rb.vy = jumpForce
-        state.jumpsLeft = Math.max(0, state.jumpsLeft - 1)
-        state.coyoteTimer = 0
-        state.jumpBuffer = 0
-        state.jumpCooldown = jumpCooldown
-      }
-
-      const jumpHeld = jumpKeys.some((k) => input.isDown(k)) || gpJump
-      if (!jumpHeld && rb.vy < -120) rb.vy += 800 * dt
     }
 
     engine.ecs.addComponent(entityId, createScript(updateFn))
-    return () => engine.ecs.removeComponent(entityId, 'Script')
+    return () => {
+      // Deterministic teardown: a remount starts from zeroed jump/timer state.
+      movement.reset()
+      engine.ecs.removeComponent(entityId, 'Script')
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 }
