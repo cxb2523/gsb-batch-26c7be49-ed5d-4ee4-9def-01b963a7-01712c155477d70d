@@ -12,6 +12,10 @@ export const R2 = 10;
 export const LASSO_CAPACITY = 30;
 export const LASSO_COLOR = '#ff8fb1';
 export const RIBBON_COLOR = '#ffcf4a';
+/** Finished lasso rings kept on the planet and in the save. The session ring
+ * set and the persisted ring set use the same limit, so a reload restores the
+ * same coils the player saw (the oldest ring is retired on both sides). */
+export const RING_LIMIT = 40;
 
 export { dir };
 

@@ -68,7 +68,7 @@ export class Sheep {
   private revealed = false;
   private readonly rng: Rng;
   // flight
-  private flight: { from: Vector3; to: Vector3; r0: number; r1: number; start: number; duration: number; height: number } | null = null;
+  private flight: { from: Vector3; to: Vector3; r0: number; r1: number; start: number; duration: number; height: number; delay: number } | null = null;
   private landedAt = -10;
   onLanded: (sheep: Sheep) => void = () => {};
   /** Flock members steer to this point (set by the herd). */
@@ -130,17 +130,19 @@ export class Sheep {
     return false;
   }
 
-  /** Begin the balloon flight to a spot in the fold. */
-  capture(time: number, to: Vector3): void {
+  /** Begin the balloon flight to a spot in the fold. The sheep's state is
+   * 'flying' immediately; `delay` only postpones the lift-off choreography so
+   * a multi-sheep loop pops one after another. */
+  capture(time: number, to: Vector3, delay = 0): void {
     if (this.state !== 'wild') return;
     this.state = 'flying';
     const from = this.normal.clone();
     const distance = arcTo(from, to);
     this.flight = {
       from, to: to.clone().normalize(), r0: this.position.length(), r1: this.world.sampleRadius(to.clone().normalize()),
-      start: time, duration: Math.min(6.5, 3.4 + distance * 0.11), height: 2.2 + distance * 0.13,
+      start: time, duration: Math.min(6.5, 3.4 + distance * 0.11), height: 2.2 + distance * 0.13, delay,
     };
-    this.bleatUntil = time + 0.8;
+    this.bleatUntil = time + 0.8 + delay;
   }
 
   /** Put the sheep straight into the fold (save restore). */
@@ -163,11 +165,15 @@ export class Sheep {
 
     if (this.state === 'flying' && this.flight) {
       const f = this.flight;
-      const u = clamp((time - f.start - 0.7) / f.duration);
-      if (time - f.start < 0.7) {
+      const since = time - f.start;
+      // The capture commits at once; `delay` staggers lift-off, and every
+      // flight starts with the 0.7s tied hop in place.
+      const hold = f.delay + 0.7;
+      const u = clamp((since - hold) / f.duration);
+      if (since < hold) {
         // tied: a startled hop in place before lifting off
         this.mode = 'cheer';
-        this.lift = Math.abs(Math.sin((time - f.start) * 9)) * 0.12;
+        this.lift = Math.abs(Math.sin(since * 9)) * 0.12;
       } else {
         this.mode = 'float';
         const e = smooth(u);
@@ -375,7 +381,7 @@ export class Herd {
     for (const sheep of this.sheep) if (ids.has(sheep.id)) sheep.settleHome(this.nextSpot());
   }
 
-  capture(sheep: Sheep, time: number): void { sheep.capture(time, this.nextSpot()); }
+  capture(sheep: Sheep, time: number, delay = 0): void { sheep.capture(time, this.nextSpot(), delay); }
 
   nearestWild(position: Vector3): Sheep | null {
     let best: Sheep | null = null, distance = Infinity;

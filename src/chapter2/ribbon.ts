@@ -70,7 +70,11 @@ export class Ribbon {
   /** Reel the whole ribbon back to the spindle (R). Gates reset. */
   cancel(): void {
     this.carrying = false;
-    for (const cord of this.cords) { cord.mesh.removeFromParent(); cord.geometry.dispose(); }
+    for (const cord of this.cords) {
+      cord.mesh.removeFromParent();
+      cord.geometry.dispose();
+      cord.material.dispose();
+    }
     this.cords.length = 0;
     this.chunks.length = 0;
     this.live = null;

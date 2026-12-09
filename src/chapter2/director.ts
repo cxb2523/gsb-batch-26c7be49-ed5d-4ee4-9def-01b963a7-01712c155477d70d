@@ -64,9 +64,14 @@ export class Director2 {
   restore(): void {
     revival.reset();
     revival.addWave(this.world.anchors.balloon.position, LANDING_GLOW, { instant: true });
+    // Every id recorded as home is restored straight into the fold: the save
+    // commits ownership at lasso-closure time, so a reload mid-flight can
+    // never leave a sheep in the undefined "flying" state.
     this.herd.restoreHome(this.progress.home);
     for (const ring of this.progress.rings) {
-      this.lasso.addRing(ring, false);
+      // Restore the exact persisted coil (no re-simplification): its rendered
+      // position/orientation and its contain/fence polygon match the save.
+      this.lasso.restoreRing(ring);
       const circle = loopCircle(ring, R2);
       revival.addWave(circle.center, Math.min(9, circle.radius + 2.2), { instant: true });
     }
@@ -159,7 +164,12 @@ export class Director2 {
     return !this.progress.has(`seen:${key}`);
   }
 
-  /** A lasso closed: catch every wild sheep inside it. */
+  /** A lasso closed: catch every wild sheep inside it. Ownership is committed
+   * synchronously for all caught sheep (their state becomes 'flying' before
+   * this frame's herd update and before the save is written), so there is no
+   * window in which a still-wild sheep can cross the freshly closed coil; the
+   * ring itself also fences from the moment it exists. The staggered launch
+   * only delays the visual lift-off and the pop sounds. */
   closed(loop: ClosedLoop, time: number): Sheep[] {
     const caught = this.herd.sheep.filter(sheep => sheep.wild && loop.contains(sheep.position));
     if (!caught.length) {
@@ -167,8 +177,12 @@ export class Director2 {
       this.lasso.fadeLast();
       return caught;
     }
-    caught.forEach((sheep, i) => this.after(i * 0.15, () => { this.herd.capture(sheep, time + i * 0.15); this.sound2.pop(i); this.sound2.bleat(1.25, 0, 1); }));
-    // saved at once: a reload mid-flight finds them already in the fold
+    caught.forEach((sheep, i) => {
+      this.herd.capture(sheep, time, i * 0.12);
+      this.after(i * 0.15, () => { this.sound2.pop(i); this.sound2.bleat(1.25, 0, 1); });
+    });
+    // Saved at once: a reload at any point during the flight restores every
+    // caught id directly into the fold, with the same ring list.
     this.progress.bringHome(caught.map(sheep => sheep.id), this.lasso.lastRing());
     revival.addWave(loop.center.clone().multiplyScalar(R2), Math.min(9, loop.radius + 2.2));
     this.ui.burst(loop.center.clone().multiplyScalar(this.world.sampleRadius(loop.center)), LASSO_COLOR);

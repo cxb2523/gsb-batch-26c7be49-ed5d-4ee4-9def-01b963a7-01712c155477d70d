@@ -1,5 +1,5 @@
 import type { StorageLike } from '../journey';
-import { SHEEP_IDS, type SheepId } from './data';
+import { RING_LIMIT, SHEEP_IDS, type SheepId } from './data';
 
 /** Chapter-two save: sheep at home, the rings you walked, story flags, the
  * finale ribbon and the last pose. Separate from chapter one's keys. */
@@ -26,7 +26,7 @@ export function parseChapter2Save(raw: string | null): Chapter2Save | null {
     const value = JSON.parse(raw);
     if (!value || value.version !== 1 || !Array.isArray(value.home) || !Array.isArray(value.flags)) return null;
     const home = [...new Set(value.home.filter((id: unknown) => SHEEP_IDS.includes(id as SheepId)))] as SheepId[];
-    const rings = Array.isArray(value.rings) ? value.rings.filter(numbers).slice(-40) : [];
+    const rings = Array.isArray(value.rings) ? value.rings.filter(numbers).slice(-RING_LIMIT) : [];
     const flags = value.flags.filter((flag: unknown) => typeof flag === 'string');
     const ribbon = Array.isArray(value.ribbon) && value.ribbon.every(numbers) ? value.ribbon : null;
     const pose = value.pose && vector(value.pose.position) && vector(value.pose.forward) ? { position: value.pose.position, forward: value.pose.forward } : null;
@@ -62,7 +62,7 @@ export class Chapter2Progress {
   flag(flag: string): void { if (!this.has(flag)) { this.state.flags.push(flag); this.persist(); } }
   bringHome(ids: SheepId[], ring: number[] | null): void {
     for (const id of ids) if (!this.state.home.includes(id)) this.state.home.push(id);
-    if (ring) { this.state.rings.push(ring); if (this.state.rings.length > 40) this.state.rings.shift(); }
+    if (ring) { this.state.rings.push(ring); if (this.state.rings.length > RING_LIMIT) this.state.rings.shift(); }
     this.persist();
   }
   setRibbon(chunks: number[][]): void { this.state.ribbon = chunks; this.persist(); }
