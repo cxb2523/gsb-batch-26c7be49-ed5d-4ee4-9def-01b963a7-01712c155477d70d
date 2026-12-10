@@ -757,6 +757,34 @@ supplies the fixture selector and model URLs.
 
 See the [public fixture and its producer receipts](https://github.com/rig-c/play/blob/main/tests/fixtures/composed-direction/README.md).
 
+#### Switching takes, pause, drag and the loop seam
+
+Open `scene.html` in the demo for the keyed scene camera with live switching.
+It plays the public `tests/fixtures/scene-camera/eased` pair — a looping `idle`
+with a curved, stepped camera track and a one-shot `shot` — through one
+long-lived `mountComposedTake`. Choose the take with the **Animation** select,
+stop and start it with **Pause**, drag inside the stage to move the camera in
+Pan or Parallax, and **Recenter** to ease back to neutral. The readouts show the
+take's phase, the camera mode, the pointer target, each plane's shift, the
+frame cost and the share of opaque stage pixels.
+
+A switch calls `player.play`, so the next frame samples the new take's own
+keyed camera; no camera or coverage state from the take that stopped survives,
+and nothing needs reloading. Pause stops the rig clock and the camera keeps
+responding to the pointer; a loop wrap continues from the take's seam. `?backend=`
+accepts `webgl` or `canvas2d`.
+
+`scene.html` is also the acceptance surface: its `window.__sceneDemo` drives
+the same runtime the UI uses — `switchAnimation`, `setPaused`, `setCameraMode`,
+`drag`, `recenter`, `state`, `geometry` (the take's authored pose) and
+`measureBurst(frames)`. `tests/scene-page.spec.ts` replaces the page's
+animation-frame clock and asserts the five bars: switched and paused takes keep
+the frame whole and equal a direct load of that take and phase, the seam closes,
+a paused drag moves the backdrop and the figure together to the stage's
+excursion caps without exposing an edge, ten rapid switches leave one covered
+canvas equal to a fresh load, and a 200-frame drag-and-switch burst does not
+get slower.
+
 ### Drawing some slots only
 
 `slots` is a draw filter — an allow list of slot names or a predicate — settable up

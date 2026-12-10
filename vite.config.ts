@@ -12,6 +12,8 @@ import { defineConfig } from 'vite';
  *   and gravity sliders, dragged to move it.
  * - `parallax.html` — a pointer camera over three synthetic planes.
  * - `composed-parallax.html` — the camera over a public composed take.
+ * - `scene.html` — the keyed scene camera with live animation switching,
+ *   pause, drag-pan and loop seam (`samples/scene-demo.ts`).
  * - `tests/harness.html` — a browser test harness that exposes the loading
  *   path (loadModel / unpackRegions / revokeRegions) and the renderer probes
  *   to Playwright, so tests can call the library directly instead of
@@ -24,22 +26,28 @@ import { defineConfig } from 'vite';
  */
 export default defineConfig({
   plugins: [{
-    name: 'composed-direction-fixtures',
+    name: 'demo-fixtures',
     apply: 'build',
     buildStart() {
       // Keep each model beside its named atlas page at the same URL as in dev.
-      const fixtureRoot = 'tests/fixtures/composed-direction';
-      const emit = (path: string) => {
-        const fileName = `${fixtureRoot}/${path}`;
+      const emitFrom = (root: string, path: string) => {
+        const fileName = `${root}/${path}`;
         const sourceFile = fileURLToPath(new URL(fileName, import.meta.url));
         this.addWatchFile(sourceFile);
         this.emitFile({ type: 'asset', fileName, source: readFileSync(sourceFile) });
       };
-      emit('LICENSE.txt');
+      const composedRoot = 'tests/fixtures/composed-direction';
+      emitFrom(composedRoot, 'LICENSE.txt');
       for (const variant of ['original', 'overscan', 'clip']) {
         for (const asset of ['skeleton.model.json', 'skeleton.atlas', 'skeleton.png']) {
-          emit(`${variant}/${asset}`);
+          emitFrom(composedRoot, `${variant}/${asset}`);
         }
+      }
+      // The scene page serves the two-track eased fixture (looping idle and
+      // one-shot shot) at its dev-time path.
+      const sceneRoot = 'tests/fixtures/scene-camera/eased';
+      for (const asset of ['report.json', 'skeleton.model.json', 'skeleton.png']) {
+        emitFrom(sceneRoot, asset);
       }
     },
   }],
@@ -50,6 +58,7 @@ export default defineConfig({
         wind: 'wind.html',
         parallax: 'parallax.html',
         composedParallax: 'composed-parallax.html',
+        scene: 'scene.html',
         harness: 'tests/harness.html',
         composedTakeHarness: 'tests/composed-take-harness.html',
         oracle: 'tests/oracle.html',

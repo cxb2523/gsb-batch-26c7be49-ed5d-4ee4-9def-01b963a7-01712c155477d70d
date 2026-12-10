@@ -60,6 +60,8 @@ The review page and composed-take tests share the same compiled public
 `original`, `overscan` and `clip` variants under `tests/fixtures/composed-direction/`.
 Vite dev and the built preview serve each model, PNG and atlas together at
 `tests/fixtures/composed-direction/<variant>/skeleton.*` under the site's base.
+The keyed scene camera page (`scene.html`, `tests/scene-page.spec.ts`) serves
+the two-track `tests/fixtures/scene-camera/eased` pair the same way.
 The assets are separate from the generated gallery under `public/rigs/`.
 Verify their SHA-256 manifest and find the pinned producer commands and receipts
 in the [fixture directory](../tests/fixtures/composed-direction/README.md).

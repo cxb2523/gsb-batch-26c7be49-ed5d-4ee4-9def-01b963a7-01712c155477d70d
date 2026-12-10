@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@rig-c/play — keyed scene camera</title>
+    <style>
+      :root { color-scheme: dark; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; background: #121d26; color: #f1e9db; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; }
+      header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 12px 20px; border-bottom: 1px solid #3a4950; background: #16242e; }
+      h1 { font-size: 17px; margin: 0; font-weight: 650; }
+      .controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; }
+      label { display: grid; gap: 4px; font-size: 12px; color: #aab9bd; }
+      select, button { font: inherit; font-size: 13px; padding: 5px 9px; border-radius: 5px; border: 1px solid #46585f; background: #1d2f3a; color: #f1e9db; }
+      button { cursor: pointer; }
+      button:hover { border-color: #79a7a5; }
+      button[aria-pressed='true'] { background: #235b4b; border-color: #3f8a74; }
+      #status { margin: 0; flex-basis: 100%; font-size: 13px; color: #cdd8d6; min-height: 1.4em; }
+      #status[data-refused] { color: #ff9d7a; }
+      main { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; justify-content: center; padding: 22px; }
+      .stage-column { display: grid; gap: 10px; justify-items: center; }
+      #stage {
+        position: relative;
+        width: min(88vw, 560px);
+        aspect-ratio: 1 / 1;
+        /* Any uncovered canvas pixel shows this signal colour through the stage. */
+        background: #ff00ad;
+        border: 1px solid #3a4950;
+        border-radius: 8px;
+        overflow: hidden;
+        cursor: grab;
+        touch-action: none;
+      }
+      #stage:active { cursor: grabbing; }
+      #stage canvas { display: block; width: 100% !important; height: 100% !important; touch-action: none; }
+      .hint { margin: 0; font-size: 12px; color: #8fa3a8; text-align: center; max-width: 560px; }
+      aside { min-width: 260px; max-width: 340px; display: grid; gap: 12px; }
+      dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font: 12px/1.4 ui-monospace, 'SF Mono', Menlo, monospace; }
+      dt { color: #93a7ac; }
+      dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; word-break: break-word; }
+      .panel { border: 1px solid #3a4950; border-radius: 8px; padding: 12px 14px; background: #16242e; }
+      .panel h2 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: #7fa0a0; }
+      code { background: #1d2f3a; border: 1px solid #33454d; border-radius: 4px; padding: 1px 5px; font-size: 11px; }
+      footer { padding: 0 20px 22px; color: #7d9096; font-size: 12px; }
+      footer a { color: #79a7a5; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Keyed scene camera</h1>
+      <div class="controls">
+        <label>Animation
+          <select id="animation-select" data-testid="animation-select"></select>
+        </label>
+        <button id="play-pause" type="button" aria-pressed="false" data-testid="play-pause">Pause</button>
+        <label>Camera
+          <select id="camera-mode" data-testid="camera-mode">
+            <option value="fixed">Fixed — keyed framing only</option>
+            <option value="pan" selected>Pan — drag with equal gains</option>
+            <option value="parallax">Parallax — drag with plane depths</option>
+          </select>
+        </label>
+        <button id="recenter" type="button" data-testid="recenter">Recenter camera</button>
+      </div>
+      <p id="status" role="status">Loading the keyed scene…</p>
+    </header>
+    <main>
+      <section class="stage-column">
+        <div id="stage" aria-label="Keyed scene stage; drag to move the camera" data-testid="stage"></div>
+        <p class="hint">Drag inside the stage to pan the camera while paused or playing. Switching animations applies the new keyframed push and pan on the next frame; the idle take loops back to its seam.</p>
+      </section>
+      <aside>
+        <div class="panel">
+          <h2>Live readouts</h2>
+          <dl>
+            <dt>Animation</dt><dd><output id="readout-animation">—</output></dd>
+            <dt>Phase time</dt><dd><output id="readout-time">—</output></dd>
+            <dt>Playback</dt><dd><output id="readout-play">—</output></dd>
+            <dt>Camera mode</dt><dd><output id="readout-mode">—</output></dd>
+            <dt>Camera target</dt><dd><output id="readout-target">—</output></dd>
+            <dt>Plane shifts</dt><dd><output id="readout-shifts">—</output></dd>
+            <dt>Frame cost</dt><dd><output id="readout-frame">—</output></dd>
+            <dt>Backdrop coverage</dt><dd><output id="readout-coverage">—</output></dd>
+          </dl>
+        </div>
+        <div class="panel">
+          <h2>Probe surface</h2>
+          <p class="hint" style="text-align: left">Automation can drive the same runtime through <code>window.__sceneDemo</code>: <code>switchAnimation(name)</code>, <code>setPaused(bool)</code>, <code>setCameraMode(mode)</code>, <code>drag(nx, ny)</code> (normalized −1…1), <code>recenter()</code>, <code>state()</code> and <code>measureBurst(frames)</code>.</p>
+        </div>
+      </aside>
+    </main>
+    <footer>
+      Scene and camera report: the public composed-direction eased fixture (MIT,
+      <a href="https://github.com/rig-c/create/tree/ed949ef5a44e443a89f640ab0d6b8f8fac0ca1ae/templates/example-composed-direction">Create example</a>),
+      rendered by <code>@rig-c/play</code>’s composed-take runtime.
+    </footer>
+    <script type="module">
+      import { mountSceneDemo } from '/samples/scene-demo.ts';
+      mountSceneDemo().catch((error) => {
+        document.getElementById('status').textContent = `Load failed: ${error.message}`;
+        console.error(error);
+      });
+    </script>
+  </body>
+</html>
