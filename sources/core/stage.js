@@ -142,6 +142,21 @@ class Stage extends Preloadable {
     }
 
     /**
+     * Disposes the stage (removes all actors and masks, and detaches the references).
+     * @private
+     */
+    $dispose() {
+
+        this.removeActors(true);
+
+        this.$masks.clear();
+
+        this.$origin = undefined;
+        this.$pointOfView = undefined;
+        this.$engine = undefined;
+    }
+
+    /**
      * Removes the given actor.
      * @param {Actor} $actor The actor to remove.
      * @private

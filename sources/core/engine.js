@@ -61,11 +61,25 @@ class Engine {
     $next;
 
     /**
+     * Stores the next stage being prepared (before its assets are loaded).
+     * @type {Stage}
+     * @private
+     */
+    $nextPending;
+
+    /**
      * Stores the preloaded status of the assets.
      * @type {Set<string>}
      * @private
      */
     $preloaded;
+
+    /**
+     * Stores the sequence of the stage transitions.
+     * @type {number}
+     * @private
+     */
+    $sequence;
 
     /**
      * Stores the current stage.
@@ -176,7 +190,9 @@ class Engine {
         this.$uuid = UTILS.uuid();
 
         this.$loop = new Loop(this.tick.bind(this));
+        this.$nextPending = undefined;
         this.$preloaded = new Set();
+        this.$sequence = 0;
 
         this.$systemActor = new SystemActor();
         this.$systemAudio = new SystemAudio();
@@ -188,19 +204,84 @@ class Engine {
     }
 
     /**
-     * Creates the given stage.
-     * @param {typeof Stage} $stage The stage to create.
+     * Creates the given stage (releasing the assets of the previous one).
+     * @param {Stage} $stageNext The stage to create.
      * @private
      */
-    $createStage($stage) {
+    $commitStage($stageNext) {
 
-        if (this.$stage instanceof Stage) {
+        const stagePrevious = this.$stage;
 
-            this.$stage.onRemove();
+        if (stagePrevious instanceof Stage) {
+
+            stagePrevious.onRemove();
         }
 
-        this.$stage = new $stage(this);
-        this.$stage.onCreate();
+        this.$stage = $stageNext;
+
+        this.$systemRender.releaseStage($stageNext);
+
+        if (stagePrevious instanceof Stage) {
+
+            stagePrevious.$dispose();
+        }
+    }
+
+    /**
+     * Prepares the given stage (creating it and loading its assets before it gets committed).
+     * @param {typeof Stage} $stage The stage to prepare.
+     * @param {number} $sequence The sequence of the transition.
+     * @private
+     */
+    $prepareStage($stage, $sequence) {
+
+        if (this.$nextPending instanceof Stage) {
+
+            this.$nextPending.$dispose();
+            this.$nextPending = undefined;
+        }
+
+        const stageNext = new $stage(this);
+
+        const stageCurrent = this.$stage;
+
+        this.$stage = stageNext;
+
+        try {
+
+            stageNext.onCreate();
+        }
+        finally {
+
+            this.$stage = stageCurrent;
+        }
+
+        this.$nextPending = stageNext;
+
+        const settle = () => {
+
+            if (this.$sequence !== $sequence) {
+
+                stageNext.$dispose();
+
+                return;
+            }
+
+            if (this.$nextPending !== stageNext) {
+
+                stageNext.$dispose();
+
+                return;
+            }
+
+            this.$nextPending = undefined;
+
+            this.$commitStage(stageNext);
+        };
+
+        this.$systemRender.prepareStage(stageNext)
+        .then(settle)
+        .catch(settle);
     }
 
     /**
@@ -357,64 +438,59 @@ class Engine {
 
         UTILS.deduplicate($preloadable.preloadables).forEach(($asset) => {
 
-            if (this.hasAssetLoaded($asset) === true) {
+            if (this.$systemRender.hasAssetLoaded($asset) === true) {
+
+                this.$preloaded.add($asset);
+
+                return;
+            }
+
+            if (this.$systemRender.hasAssetLoading($asset) === true) {
+
+                return;
+            }
+
+            if (this.$systemAudio.hasAssetLoaded($asset) === true) {
+
+                this.$preloaded.add($asset);
 
                 return;
             }
 
             this.$preloaded.add($asset);
 
-            if (this.$systemAudio.hasAssetLoaded($asset) === true) {
-
-                return;
-            }
-
-            if (this.$systemRender.hasAssetLoaded($asset) === true) {
-
-                return;
-            }
-
             /**
              * @type {Promise<(undefined | AudioBuffer | WebGLTexture)>}
              */
-            const promise = new Promise(($resolve) => {
+            const promise = fetch($asset)
+            .then(($content) => {
 
-                fetch($asset)
-                .then(($content) => {
+                const contentType = $content.headers.get('Content-Type');
+                const [mediaType] = contentType.toLowerCase().split('/');
 
-                    const contentType = $content.headers.get('Content-Type');
-                    const [mediaType] = contentType.toLowerCase().split('/');
+                switch (mediaType) {
 
-                    switch (mediaType) {
+                    case MEDIA_TYPES.AUDIO: {
 
-                        case MEDIA_TYPES.AUDIO: {
-
-                            this.$systemAudio.loadAudio($content)
-                            .then(($bufferAudio) => {
-
-                                $resolve($bufferAudio);
-                            });
-
-                            break;
-                        }
-
-                        case MEDIA_TYPES.IMAGE: {
-
-                            this.$systemRender.loadTexture($content)
-                            .then(($texture) => {
-
-                                $resolve($texture);
-                            });
-
-                            break;
-                        }
-
-                        default: {
-
-                            $resolve(undefined);
-                        }
+                        return this.$systemAudio.loadAudio($content);
                     }
-                });
+
+                    case MEDIA_TYPES.IMAGE: {
+
+                        return this.$systemRender.loadTexture($content);
+                    }
+
+                    default: {
+
+                        return undefined;
+                    }
+                }
+            })
+            .catch(() => {
+
+                this.$preloaded.delete($asset);
+
+                return undefined;
             });
 
             promises.push(promise);
@@ -475,7 +551,26 @@ class Engine {
 
         this.$loop.terminate();
 
-        this.$createStage(Stage);
+        this.$next = undefined;
+        this.$sequence += 1;
+
+        if (this.$nextPending instanceof Stage) {
+
+            this.$nextPending.$dispose();
+            this.$nextPending = undefined;
+        }
+
+        if (this.$stage instanceof Stage) {
+
+            const stage = this.$stage;
+
+            this.$stage = undefined;
+
+            this.$systemRender.releaseStage();
+
+            stage.$dispose();
+        }
+
         this.tick(0);
 
         this.$systemInput.terminate();
@@ -487,7 +582,6 @@ class Engine {
         this.$systemMidi.terminate();
 
         this.$preloaded = new Set();
-        this.$resized = false;
     }
 
     /**
@@ -503,7 +597,9 @@ class Engine {
 
             this.$next = undefined;
 
-            this.$createStage(stage);
+            this.$sequence += 1;
+
+            this.$prepareStage(stage, this.$sequence);
         }
 
         if (typeof this.$stage === 'undefined') {

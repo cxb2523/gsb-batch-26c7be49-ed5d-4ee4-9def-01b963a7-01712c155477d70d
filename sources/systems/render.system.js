@@ -1,4 +1,4 @@
-import {AABB, Actor, CONTEXT_TYPES, EVENT_TYPES, Mask, SHADER_PARAMETER_TYPES, Shader, Sprite, Stage, System, Vector2, Vector3} from '../index.js';
+import {AABB, Actor, CONTEXT_TYPES, EVENT_TYPES, Mask, SHADER_PARAMETER_TYPES, Shader, Sprite, Stage, System, UTILS, Vector2, Vector3} from '../index.js';
 
 /**
  * The data URL of a PNG image of a black pixel.
@@ -62,8 +62,8 @@ class SystemRender extends System {
     $bufferVertices;
 
     /**
-     * Stores the cache of the texture assets.
-     * @type {Map<string, WebGLTexture>}
+     * Stores the cache of the texture assets (with the promise resolving to their texture, if loading).
+     * @type {Map<string, (Promise<WebGLTexture> | WebGLTexture)>}
      * @private
      */
     $cacheTextures;
@@ -130,6 +130,20 @@ class SystemRender extends System {
      * @private
      */
     $mappingBuffersUvs;
+
+    /**
+     * Stores the pending loads of the texture assets.
+     * @type {Map<string, Promise<(undefined | WebGLTexture)>>}
+     * @private
+     */
+    $promisesTextures;
+
+    /**
+     * Stores the sources of the texture assets that failed to load.
+     * @type {Set<string>}
+     * @private
+     */
+    $sourcesFailed;
 
     /**
      * Stores the placeholder mask.
@@ -401,6 +415,37 @@ class SystemRender extends System {
     }
 
     /**
+     * Gets the texture sources needed by the given stage (sprites and masks).
+     * @param {Stage} $stage The stage.
+     * @returns {Array<string>}
+     * @private
+     */
+    $getSourcesStage($stage) {
+
+        /**
+         * @type {Set<string>}
+         */
+        const sources = new Set();
+
+        $stage.actors.forEach(($actor) => {
+
+            if ($actor.hasSprite() === false) {
+
+                return;
+            }
+
+            sources.add($actor.sprite.texture);
+
+            if ($stage.hasMask($actor.mask) === true) {
+
+                sources.add($stage.getMask($actor.mask).sprite.texture);
+            }
+        });
+
+        return Array.from(sources);
+    }
+
+    /**
      * Gets all the visible actors within the given boundaries (from bottom to top).
      * @param {object} $parameters The given parameters.
      * @param {AABB} $parameters.$boundaries The boundaries to check.
@@ -511,31 +556,113 @@ class SystemRender extends System {
     }
 
     /**
-     * Loads the texture from the given texture file content.
-     * @param {Response} $content The texture file content.
+     * Creates the texture from the given promise of bitmap texture data (registering it as the pending load).
+     * @param {string} $source The texture source.
+     * @param {Promise<ImageBitmap>} $promiseBitmap The promise of bitmap texture data.
      * @param {number} $unitTexture The target texture unit.
      * @returns {Promise<WebGLTexture>}
      * @private
      */
-    $loadTexture($content, $unitTexture) {
+    $createTextureSource($source, $promiseBitmap, $unitTexture) {
 
-        const promise = new Promise(($resolve) => {
+        const pending = this.$promisesTextures.get($source);
 
-            $content.blob()
-            .then(($blob) => (createImageBitmap($blob)))
-            .then(($textureBitmap) => {
+        if (typeof pending !== 'undefined') {
 
-                const texture = this.$createTexture($textureBitmap, $unitTexture);
+            return pending;
+        }
+
+        /**
+         * @type {Promise<WebGLTexture>}
+         */
+        const promise = $promiseBitmap
+        .then(($textureBitmap) => {
+
+            if (this.$context instanceof WebGL2RenderingContext === false) {
 
                 $textureBitmap.close();
 
-                this.$cacheTextures.set($content.url, texture);
+                throw new Error('The render system has been terminated while loading "' + $source + '".');
+            }
 
-                $resolve(texture);
-            });
+            const texture = this.$createTexture($textureBitmap, $unitTexture);
+
+            $textureBitmap.close();
+
+            if (this.$promisesTextures.get($source) !== promise) {
+
+                this.$context.deleteTexture(texture);
+
+                return undefined;
+            }
+
+            this.$promisesTextures.delete($source);
+            this.$cacheTextures.set($source, texture);
+
+            return texture;
+        })
+        .catch(($error) => {
+
+            if (this.$promisesTextures.get($source) === promise) {
+
+                this.$promisesTextures.delete($source);
+
+                if (this.$context instanceof WebGL2RenderingContext) {
+
+                    this.$sourcesFailed.add($source);
+                }
+
+                throw $error;
+            }
+
+            return undefined;
         });
 
+        this.$promisesTextures.set($source, promise);
+
         return promise;
+    }
+
+    /**
+     * Disposes the texture of the given source (if loaded).
+     * @param {string} $source The texture source.
+     * @private
+     */
+    $disposeTexture($source) {
+
+        const cached = this.$cacheTextures.get($source);
+
+        if (cached instanceof WebGLTexture) {
+
+            this.$context.deleteTexture(cached);
+        }
+
+        this.$cacheTextures.delete($source);
+        this.$promisesTextures.delete($source);
+    }
+
+    /**
+     * Marks the textures of the given sources as no longer needed (discarding them once loaded).
+     * @param {Array<string>} $sources The texture sources to discard.
+     * @private
+     */
+    $discardTextures($sources) {
+
+        $sources.forEach(($source) => {
+
+            const pending = this.$promisesTextures.get($source);
+
+            if (typeof pending !== 'undefined') {
+
+                this.$promisesTextures.delete($source);
+
+                pending.catch(UTILS.noop);
+
+                return;
+            }
+
+            this.$disposeTexture($source);
+        });
     }
 
     /**
@@ -558,6 +685,41 @@ class SystemRender extends System {
     }
 
     /**
+     * Loads the texture of the given source (if not already cached or loading).
+     * @param {string} $source The texture source.
+     * @param {number} $unitTexture The target texture unit.
+     * @returns {Promise<WebGLTexture>}
+     * @private
+     */
+    $loadTextureSource($source, $unitTexture) {
+
+        const cached = this.$cacheTextures.get($source);
+
+        if (cached instanceof WebGLTexture) {
+
+            return Promise.resolve(cached);
+        }
+
+        const pending = this.$promisesTextures.get($source);
+
+        if (typeof pending !== 'undefined') {
+
+            return pending;
+        }
+
+        if (this.$sourcesFailed.has($source) === true) {
+
+            return Promise.reject(new Error('The texture source "' + $source + '" previously failed to load.'));
+        }
+
+        const promiseBitmap = fetch($source)
+        .then(($content) => ($content.blob()))
+        .then(($blob) => (createImageBitmap($blob)));
+
+        return this.$createTextureSource($source, promiseBitmap, $unitTexture);
+    }
+
+    /**
      * Prepares the texture from the given texture source.
      * @param {string} $texture The texture source.
      * @param {number} $unitTexture The target texture unit.
@@ -565,15 +727,8 @@ class SystemRender extends System {
      */
     $prepareTexture($texture, $unitTexture) {
 
-        if (this.$cacheTextures.has($texture) === true) {
-
-            return;
-        }
-
-        this.$cacheTextures.set($texture, undefined);
-
-        fetch($texture)
-        .then(($content) => (this.$loadTexture($content, $unitTexture)));
+        this.$loadTextureSource($texture, $unitTexture)
+        .catch(UTILS.noop);
     }
 
     /**
@@ -765,8 +920,15 @@ class SystemRender extends System {
 
         this.$cacheTextures.forEach(($texture) => {
 
-            this.$context.deleteTexture($texture);
+            if ($texture instanceof WebGLTexture) {
+
+                this.$context.deleteTexture($texture);
+            }
         });
+
+        this.$cacheTextures.clear();
+        this.$promisesTextures.clear();
+        this.$sourcesFailed.clear();
 
         this.$context.deleteShader(this.$shaderFragment);
         this.$context.deleteShader(this.$shaderVertex);
@@ -847,7 +1009,107 @@ class SystemRender extends System {
             this.initiate();
         }
 
-        return this.$cacheTextures.has($asset) === true;
+        return this.$cacheTextures.get($asset) instanceof WebGLTexture;
+    }
+
+    /**
+     * Checks if the system is currently loading the given asset.
+     * @param {string} $asset The asset source.
+     * @returns {boolean}
+     * @public
+     */
+    hasAssetLoading($asset) {
+
+        if (this.$initiated === false) {
+
+            this.initiate();
+        }
+
+        return this.$promisesTextures.has($asset) === true;
+    }
+
+    /**
+     * Prepares the textures needed by the given stage (loading the missing ones).
+     * @param {Stage} $stage The stage.
+     * @returns {Promise<void>}
+     * @public
+     */
+    prepareStage($stage) {
+
+        if (this.$initiated === false) {
+
+            this.initiate();
+        }
+
+        const promises = this.$getSourcesStage($stage)
+        .map(($source) => {
+
+            const unitTexture = this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_0;
+
+            return this.$loadTextureSource($source, unitTexture)
+            .catch(UTILS.noop);
+        });
+
+        return Promise.all(promises)
+        .then(() => {})
+        .catch(() => {});
+    }
+
+    /**
+     * Releases the textures (and the uv-mapping buffers) that are no longer needed by the given stage.
+     * @param {Stage} $stageNext The stage that is being created (if not specified then all the stage textures are released).
+     * @returns {Promise<void>}
+     * @public
+     */
+    releaseStage($stageNext) {
+
+        if (this.$initiated === false) {
+
+            this.initiate();
+        }
+
+        const sourcesNext = typeof $stageNext === 'undefined' ? [] : this.$getSourcesStage($stageNext);
+
+        const sourcesKeep = new Set(sourcesNext);
+
+        const sourcesRelease = [];
+
+        this.$cacheTextures.forEach(($texture, $source) => {
+
+            if (sourcesKeep.has($source) === false) {
+
+                sourcesRelease.push($source);
+            }
+        });
+
+        this.$promisesTextures.forEach(($promise, $source) => {
+
+            if (sourcesKeep.has($source) === false) {
+
+                sourcesRelease.push($source);
+            }
+        });
+
+        Array.from(this.$sourcesFailed).forEach(($source) => {
+
+            if (sourcesKeep.has($source) === true) {
+
+                return;
+            }
+
+            this.$sourcesFailed.delete($source);
+        });
+
+        this.$discardTextures(UTILS.deduplicate(sourcesRelease));
+
+        Array.from(this.$mappingBuffersUvs.values()).forEach(($buffer) => {
+
+            this.$context.deleteBuffer($buffer);
+        });
+
+        this.$mappingBuffersUvs.clear();
+
+        return Promise.resolve();
     }
 
     /**
@@ -863,21 +1125,29 @@ class SystemRender extends System {
             this.initiate();
         }
 
-        if (this.$cacheTextures.has($content.url) === true) {
+        const cached = this.$cacheTextures.get($content.url);
 
-            const promise = new Promise(($resolve) => {
+        if (cached instanceof WebGLTexture) {
 
-                const texture = this.$cacheTextures.get($content.url);
-
-                $resolve(texture);
-            });
-
-            return promise;
+            return Promise.resolve(cached);
         }
 
-        this.$cacheTextures.set($content.url, undefined);
+        const pending = this.$promisesTextures.get($content.url);
 
-        return this.$loadTexture($content, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_0);
+        if (typeof pending !== 'undefined') {
+
+            return pending;
+        }
+
+        if (this.$sourcesFailed.has($content.url) === true) {
+
+            return Promise.reject(new Error('The texture source "' + $content.url + '" previously failed to load.'));
+        }
+
+        const promiseBitmap = $content.blob()
+        .then(($blob) => (createImageBitmap($blob)));
+
+        return this.$createTextureSource($content.url, promiseBitmap, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_0);
     }
 
     /**
@@ -891,6 +1161,8 @@ class SystemRender extends System {
         this.$locationsAttribute = new Map();
         this.$locationsUniform = new Map();
         this.$mappingBuffersUvs = new Map();
+        this.$promisesTextures = new Map();
+        this.$sourcesFailed = new Set();
 
         this.$initiateCanvas();
         this.$initiateContext();
@@ -953,18 +1225,24 @@ class SystemRender extends System {
                 mask = $stage.getMask($actor.mask);
             }
 
+            const isPlaceholder = (mask === this.$maskPlaceholder);
+
             this.$prepareTexture($actor.sprite.texture, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_1);
-            this.$prepareTexture(mask.sprite.texture, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_2);
+
+            if (isPlaceholder === false) {
+
+                this.$prepareTexture(mask.sprite.texture, this.$context.TEXTURE0 + SystemRender.UNIT_TEXTURE_2);
+            }
 
             let textureSprite = this.$texturePlaceholder;
             let textureMask = this.$textureBlack;
 
-            if (this.$cacheTextures.has($actor.sprite.texture) === true) {
+            if (this.$cacheTextures.get($actor.sprite.texture) instanceof WebGLTexture) {
 
                 textureSprite = this.$cacheTextures.get($actor.sprite.texture);
             }
 
-            if (this.$cacheTextures.has(mask.sprite.texture) === true) {
+            if (isPlaceholder === false && this.$cacheTextures.get(mask.sprite.texture) instanceof WebGLTexture) {
 
                 textureMask = this.$cacheTextures.get(mask.sprite.texture);
             }
