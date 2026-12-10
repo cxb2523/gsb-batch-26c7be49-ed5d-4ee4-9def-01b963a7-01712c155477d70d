@@ -741,7 +741,7 @@ async function q5playPreSetup(q) {
 			this.x = x;
 			this.y = y;
 
-			this.ani = null;
+			this._ani = null;
 			this._img = null;
 			this._hasImagery = false;
 			this._aniChangeCount = 0;
@@ -749,6 +749,107 @@ async function q5playPreSetup(q) {
 			this.vx = 0;
 			this.vy = 0;
 			this.life = Infinity;
+		}
+
+		/*
+		 * Returns an Ani that this visual fully owns, so that playback
+		 * progress, flips and frame resets can't leak between visuals that
+		 * share the same animation resource.
+		 *
+		 * Clones are cached per source animation, so repeatedly assigning
+		 * the same shared animation doesn't create a new copy each time.
+		 */
+		_ownAni(ani) {
+			if (!ani || !ani._isAni) return ani;
+			if (ani._displayOwner === this) return ani;
+			// animations created for this visual by addAni, or per-visual
+			// clones already stored in this.anis, are already private
+			if (ani.owner === this || this._anis?.[ani.name] === ani) {
+				ani._displayOwner = this;
+				return ani;
+			}
+			this._aniOwned ??= new Map();
+			let own = this._aniOwned.get(ani);
+			if (own) {
+				own._displayOwner = this;
+				return own;
+			}
+			own = ani.clone();
+			own._displayOwner = this;
+			own._cloneSource = ani;
+			own._frame = 0;
+			own._cycles = 0;
+			this._aniOwned.set(ani, own);
+			// keep a weak link so the clone can be unregistered when the
+			// source animation goes away
+			(ani._displayClones ??= new Set()).add(own);
+			return own;
+		}
+
+		/*
+		 * Cancels any in-progress `playAni`/`playAnis` sequence and resolves
+		 * the promise that was waiting on the previous animation, so an
+		 * interrupted sequence neither lingers as pending work nor resumes
+		 * after a newer state change.
+		 */
+		_cancelAniSequence() {
+			this._aniChangeCount++;
+			const cur = this._ani;
+			if (cur?._onComplete) {
+				const cb = cur._onComplete;
+				cur._onComplete = cur._onChange = null;
+				cb();
+			}
+		}
+
+		/*
+		 * Drops the per-visual animation clones this visual created, so a
+		 * shared animation's clone registry doesn't grow forever as sprites
+		 * are created and deleted.
+		 */
+		_releaseAniClones() {
+			// stop the displayed animation and any pending "wait for load" clone
+			const cur = this._ani;
+			if (cur) {
+				cur.playing = false;
+				const root = cur._clonesRoot || cur._cloneSource;
+				if (cur._pendingClone && root?._clones) {
+					const i = root._clones.indexOf(cur);
+					if (i >= 0) root._clones.splice(i, 1);
+				}
+			}
+			const owned = this._aniOwned;
+			if (!owned) return;
+			for (const own of owned.values()) {
+				own.playing = false;
+				own._displayOwner = null;
+				own._cloneSource?._displayClones?.delete(own);
+			}
+			owned.clear();
+		}
+
+		get ani() {
+			return this._ani;
+		}
+		set ani(val) {
+			// a shared animation resource may be displayed by many visuals,
+			// but each one gets its own playback copy, so progress and flips
+			// can't leak between them
+			const prev = this._ani;
+			if (val?._isAni) {
+				val = this._ownAni(val);
+				// sprites advance animations with the physics step; plain
+				// visuals have no physics body and advance once per draw
+				val._physicsDriven = !!this._isSprite;
+				if (val !== prev) {
+					// a switch takes effect on the frame it happens, instead of
+					// showing whatever frame the previous use of this Ani left
+					val._frame = 0;
+					val._cycles = 0;
+					val.targetFrame = -1;
+				}
+			}
+			this._ani = val;
 		}
 
 		draw() {
@@ -911,9 +1012,22 @@ async function q5playPreSetup(q) {
 		changeAni(name) {
 			let ani = this._getAni(name);
 			if (!ani) return error('Ani not found: ' + name);
-			// reset to frame 0 of that animation
-			if (this.resetAniOnChange) ani._frame = 0;
-			this.ani = ani;
+			// a user-requested animation change overrides any queued sequence
+			this._cancelAniSequence();
+			// reset to frame 0 of that animation, so the change is visible
+			// on the very frame it happens, even if the ani was mid-playback
+			ani._frame = 0;
+			ani._cycles = 0;
+			ani.targetFrame = -1;
+			this._setAni(ani);
+		}
+
+		_setAni(ani) {
+			if (ani?._isAni) {
+				ani = this._ownAni(ani);
+				ani._physicsDriven = !!this._isSprite;
+			}
+			this._ani = ani;
 		}
 
 		playAni(name) {
@@ -921,7 +1035,8 @@ async function q5playPreSetup(q) {
 		}
 
 		async playAnis(...seq) {
-			this._aniChangeCount++;
+			// invalidate any previously running sequence and let it finish
+			this._cancelAniSequence();
 			let loop, stopOnLastAni;
 			for (let i = 0; i < seq.length; i++) {
 				let phase = seq[i];
@@ -953,12 +1068,16 @@ async function q5playPreSetup(q) {
 					}
 				}
 			}
-			let count = this._aniChangeCount;
+					let count = this._aniChangeCount;
 
 			do {
 				for (let phase of seq) {
 					if (!phase.start && seq.length > 1) phase.start = 0;
+					// a newer state change (changeAni, playAnis, delete or
+					// reset) takes over; this sequence stops immediately
+					if (count != this._aniChangeCount) return;
 					await this._playPhase(phase);
+					if (count != this._aniChangeCount) return;
 				}
 			} while (loop && count == this._aniChangeCount);
 			if (seq.length != 1 && stopOnLastAni) this.ani.stop();
@@ -967,9 +1086,17 @@ async function q5playPreSetup(q) {
 		_playPhase(phase) {
 			return new Promise((resolve) => {
 				let { name, start, end, flipX, flipY } = phase;
-				this.changeAni(name);
+				// intermediate phase changes must not invalidate the sequence
+				// that is playing them
+				let count = this._aniChangeCount;
+				let ani = this._getAni(name);
+				if (!ani) return resolve(error('Ani not found: ' + name));
 
-				let ani = this.ani;
+				ani = this._ownAni(ani);
+				ani._frame = 0;
+				ani._cycles = 0;
+				ani.targetFrame = -1;
+				this._ani = ani;
 
 				if (flipX) ani.scale.x = -ani.scale.x;
 				if (flipY) ani.scale.y = -ani.scale.y;
@@ -982,6 +1109,8 @@ async function q5playPreSetup(q) {
 					ani._frame = 0;
 					ani.playing = true;
 				}
+
+				if (count != this._aniChangeCount) return resolve();
 
 				if (end !== undefined) ani.goToFrame(end);
 				else if (ani._frame == ani.lastFrame) resolve();
@@ -1085,6 +1214,11 @@ async function q5playPreSetup(q) {
 			this._visible = true;
 			this._pixelPerfect = false;
 			this._aniChangeCount = 0;
+			this._flashTicks = 0;
+			this._flashDuration = 0;
+			this._flashColor = null;
+			this._flashSavedTint = undefined;
+			this._flashSavedColor = undefined;
 
 			// the relationship type this sprite has with other sprites
 			// 0 = collides, 1 = passes, 2 = overlaps
@@ -2154,10 +2288,16 @@ async function q5playPreSetup(q) {
 			this._phys = val;
 		}
 
+		/*
+		 * Converts a colour value to a new Q5.Color owned by this sprite.
+		 *
+		 * A Q5.Color passed in by the caller is copied instead of stored by
+		 * reference, so two sprites, or a sprite and a group, can never share
+		 * one mutable colour object and overwrite each other's tint.
+		 */
 		_parseColor(val) {
-			// false if color was copied with Object.assign
 			if (val instanceof Q5.Color) {
-				return val;
+				return $.color(val);
 			} else if (typeof val != 'object' && val.length == 1) {
 				return colorPal(val);
 			}
@@ -2170,6 +2310,8 @@ async function q5playPreSetup(q) {
 		set color(val) {
 			if (this.watch) this.mod[9] = true;
 			this._color = this._parseColor(val);
+			// a manual colour change during a flash becomes the restore target
+			if (this._flashTicks > 0) this._flashSavedColor = this._color;
 		}
 
 		get colour() {
@@ -2723,6 +2865,70 @@ async function q5playPreSetup(q) {
 		set tint(val) {
 			if (this.watch) this.mod[38] = true;
 			this._tint = this._parseColor(val);
+			// a manual tint change during a flash replaces the restore target,
+			// so the flash ends on the colour the user actually asked for
+			if (this._flashTicks > 0) this._flashSavedTint = this._tint;
+		}
+		/*
+		 * Makes the sprite flash a solid colour for a fixed duration, then
+		 * restores its original tint and fill colour exactly.
+		 *
+		 * Timing is counted in physics updates, so the flash lasts the same
+		 * amount of game time regardless of the render frame rate.
+		 *
+		 * A repeated flash while already flashing restarts the timer but
+		 * keeps the original colours as the restore target, so re-hits can't
+		 * leave the sprite white. A colour changed by user code during the
+		 * flash becomes the new target to restore.
+		 *
+		 * Calling this on a deleted sprite does nothing.
+		 *
+		 * @param duration the number of physics updates the flash lasts,
+		 * or the flash colour
+		 * @param color the flash colour, white by default
+		 */
+		flash(duration, color) {
+			if (this._deleted) return;
+
+			// allow flash(ticks, color), flash(color, ticks) and flash(color)
+			if (typeof duration == 'object' || typeof duration == 'string') {
+				[color, duration] = [duration, color];
+			}
+
+			let ticks = Math.round(duration);
+			if (!(ticks > 0)) ticks = Math.max(1, Math.round(($.world?.updateRate || 60) * 0.1));
+			let flashColor = this._parseColor(color ?? 'white');
+
+			if (!this._flashTicks) {
+				// save the colours exactly as they were before the flash
+				this._flashSavedTint = this._tint;
+				this._flashSavedColor = this._color;
+			}
+			// else: keep the original restore target across re-hits
+
+			this._flashTicks = this._flashDuration = ticks;
+			this._flashColor = flashColor;
+			this._tint = this._parseColor(flashColor);
+			this._color = this._parseColor(flashColor);
+		}
+
+		/*
+		 * Advances flash timing by one physics update and restores the
+		 * sprite's original tint and fill colour when the flash is over.
+		 */
+		_updateFlash() {
+			if (!this._flashTicks) return;
+			if (--this._flashTicks <= 0) {
+				this._flashTicks = this._flashDuration = 0;
+				this._tint = this._flashSavedTint;
+				this._color = this._flashSavedColor;
+				this._flashSavedTint = this._flashSavedColor = undefined;
+				this._flashColor = null;
+			}
+		}
+
+		get flashing() {
+			return this._flashTicks > 0;
 		}
 
 		get visible() {
@@ -3026,6 +3232,19 @@ async function q5playPreSetup(q) {
 		}
 
 		_step() {
+			if (this._deleted) {
+				// a deleted sprite is not updated, moved, animated or counted
+				// down, but its contact ledgers still drain so the registry
+				// can release it
+				this.__step();
+				return;
+			}
+
+			// animation playback and flash timing advance once per physics
+			// update, so they're independent of the render frame rate
+			$.updateAni(this._ani);
+			this._updateFlash();
+
 			this.life -= timeScale;
 			if (this._life <= 0) {
 				this.delete();
@@ -3214,7 +3433,6 @@ async function q5playPreSetup(q) {
 				if (Object.keys(this._collisions).length == 0 && Object.keys(this._overlappers).length == 0) {
 					if (this._isSprite) delete $.q5play.sprites[this._uid];
 					else delete $.q5play.groups[this._uid];
-
 					// remove contact events
 					for (let eventType in eventTypes) {
 						for (let contactType of eventTypes[eventType]) {
@@ -3230,6 +3448,10 @@ async function q5playPreSetup(q) {
 		 * before the sprite's `draw` function is called.
 		 */
 		_display() {
+			// a deleted sprite is never drawn, even if a reference to it was
+			// kept by user code or a group it belongs to
+			if (this._deleted) return;
+
 			for (let j of this.joints) {
 				if (!j.visible) {
 					j.visible ??= true;
@@ -3797,6 +4019,19 @@ async function q5playPreSetup(q) {
 			this._endOrbitBy(false);
 			if (this.watch) this.mod[23] = true;
 
+			// stop animation playback and cancel any queued animation
+			// sequence, so a deleted sprite can't keep updating or resolve
+			// a stale playAni promise after it's gone
+			if (this._ani) this._ani.playing = false;
+			this._cancelAniSequence();
+			this._releaseAniClones();
+			// a pending flash must not restore any colour after this point;
+			// drop the saved colours and the override so no colour state is
+			// left behind that could bleed into another object
+			this._flashTicks = this._flashDuration = 0;
+			this._flashSavedTint = this._flashSavedColor = undefined;
+			this._flashColor = null;
+
 			this.joints.deleteAll();
 
 			for (const shape of this._shapes ?? []) {
@@ -3811,6 +4046,42 @@ async function q5playPreSetup(q) {
 			// from all its groups
 			for (let g of this.groups) {
 				g.remove(this);
+			}
+
+			// A destroyed physics body produces no more contact end events,
+			// so any contact this sprite was part of has to be marked as
+			// ended here. Otherwise its ledgers never drain and the sprite
+			// stays in the registry forever, growing with each hit/delete.
+			this._resolveContactsOnDelete();
+		}
+
+		/*
+		 * Marks every contact ledger entry involving this sprite as ended,
+		 * so the next physics step can drain them and drop this sprite from
+		 * the sprite registry.
+		 */
+		_resolveContactsOnDelete() {
+			const endLedger = (ledger, key) => {
+				let v = ledger[key];
+				if (v === undefined) return;
+				ledger[key] = v >= 0 || v === -1 ? -2 : v;
+			};
+
+			for (let eventType in eventTypes) {
+				const ledgerA = this[eventType];
+				for (let k in ledgerA) {
+					const uid = +k;
+					let b = uid >= 1000 ? $.q5play.sprites[uid] : $.q5play.groups[uid];
+					endLedger(ledgerA, k);
+					if (!b) continue;
+					const ledgerB = b[eventType];
+					if (ledgerB) endLedger(ledgerB, this._uid);
+					// group ledgers referencing this sprite are also resolved
+					if (b._isGroup) {
+						const gl = b[eventType];
+						if (gl && gl[this._uid] !== undefined) endLedger(gl, this._uid);
+					}
+				}
 			}
 		}
 
@@ -4212,6 +4483,9 @@ async function q5playPreSetup(q) {
 
 			this._spriteSheetDemo = anis._spriteSheetDemo ?? false;
 			this._onComplete = this._onChange = null;
+			// set when a physics-stepped sprite displays this animation, which
+			// makes playback advance with the physics step instead of the draw
+			this._physicsDriven = false;
 
 			if (!args.length) return;
 
@@ -4491,7 +4765,20 @@ async function q5playPreSetup(q) {
 			ani.playing = this.playing;
 			ani.looping = this.looping;
 			ani.cutFrames = this.cutFrames;
+			ani.endOnFirstFrame = this.endOnFirstFrame;
+			// a fresh copy starts its own playback from frame 0
+			ani._frame = 0;
+			ani._cycles = 0;
 			return ani;
+		}
+
+		/*
+		 * Advances this animation's playback by one physics update.
+		 * Called automatically; use `changeAni` or `playAni` to switch
+		 * animations instead of calling this directly.
+		 */
+		update() {
+			$.updateAni(this);
 		}
 
 		play(frame) {
@@ -4749,7 +5036,7 @@ async function q5playPreSetup(q) {
 			const len = this.length;
 			for (let i = 0; i < len; i++) {
 				const v = this[i];
-				if (v.life > 0) {
+				if (v.life > 0 && !v._deleted) {
 					v.draw();
 				}
 			}
@@ -6344,6 +6631,7 @@ async function q5playPreSetup(q) {
 			let g = [...this];
 			g.sort((a, b) => a._layer - b._layer);
 			for (let s of g) {
+				if (s._deleted) continue;
 				if (s._visible !== false && s.autoDraw) {
 					s.draw();
 				}
@@ -8394,44 +8682,59 @@ async function q5playPreSetup(q) {
 			);
 		}
 
+		// Animations driven by a physics-stepped sprite advance only with the
+		// physics update. Animations displayed by plain Visuals, which have no
+		// physics body, keep advancing once per draw so they still animate.
+		if (!ani._physicsDriven) $.updateAni(ani);
+	};
+
+	/*
+	 * Advances an animation's playback state by one step.
+	 *
+	 * This is called once per physics update, never per render, so playback
+	 * speed is tied to the fixed physics rate. If the renderer draws more
+	 * often than the physics steps, no extra frames are consumed; if it draws
+	 * less often, no animation frames are skipped.
+	 */
+	$.updateAni = function (ani) {
 		// don't update if paused or no frames
-		if (!ani.playing || !ani.length) return;
+		if (!ani || !ani.playing || !ani.length) return;
 
 		ani._cycles++;
 
-		if (ani._cycles % ani.frameDelay == 0) {
-			ani._cycles = 0;
-			ani.frameChanged = true;
-
-			if ((ani.targetFrame == -1 && ani._frame == ani.lastFrame) || ani._frame == ani.targetFrame) {
-				if (ani.endOnFirstFrame) ani._frame = 0;
-				if (ani.looping) ani.targetFrame = -1;
-				else ani.playing = false;
-				if (ani._onComplete) ani._onComplete();
-				if (!ani.looping) return;
-			}
-
-			// going to target frame up
-			if (ani.targetFrame > ani._frame && ani.targetFrame !== -1) {
-				ani._frame++;
-			}
-			// going to target frame down
-			else if (ani.targetFrame < ani._frame && ani.targetFrame !== -1) {
-				ani._frame--;
-			} else if (ani.targetFrame === ani._frame && ani.targetFrame !== -1) {
-				ani.playing = false;
-			} else if (ani.looping) {
-				// advance frame
-				// if next frame is too high
-				if (ani._frame >= ani.lastFrame) {
-					ani._frame = 0;
-				} else ani._frame++;
-			} else {
-				// if next frame is too high
-				if (ani._frame < ani.lastFrame) ani._frame++;
-			}
-		} else {
+		if (ani._cycles % ani.frameDelay != 0) {
 			ani.frameChanged = false;
+			return;
+		}
+		ani._cycles = 0;
+		ani.frameChanged = true;
+
+		if ((ani.targetFrame == -1 && ani._frame == ani.lastFrame) || ani._frame == ani.targetFrame) {
+			if (ani.endOnFirstFrame) ani._frame = 0;
+			if (ani.looping) ani.targetFrame = -1;
+			else ani.playing = false;
+			if (ani._onComplete) ani._onComplete();
+			if (!ani.looping) return;
+		}
+
+		// going to target frame up
+		if (ani.targetFrame > ani._frame && ani.targetFrame !== -1) {
+			ani._frame++;
+		}
+		// going to target frame down
+		else if (ani.targetFrame < ani._frame && ani.targetFrame !== -1) {
+			ani._frame--;
+		} else if (ani.targetFrame === ani._frame && ani.targetFrame !== -1) {
+			ani.playing = false;
+		} else if (ani.looping) {
+			// advance frame
+			// if next frame is too high
+			if (ani._frame >= ani.lastFrame) {
+				ani._frame = 0;
+			} else ani._frame++;
+		} else {
+			// if next frame is too high
+			if (ani._frame < ani.lastFrame) ani._frame++;
 		}
 	};
 
